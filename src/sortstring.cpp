@@ -34,6 +34,7 @@
 #include <ctime>
 #include <string>
 #include <string_view>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <libgen.h>
@@ -47,6 +48,9 @@ namespace {
 struct {
 	const routine *r          = nullptr;
 	std::string write_filename;
+	std::string json_stats_filename;
+	std::string alloc_stats_filename;
+	std::string input_filename;
 	bool suffixsorting    = false;
 	bool check_result     = false;
 	bool write            = false;
@@ -57,6 +61,29 @@ struct {
 } opts;
 
 FILE *log_file;
+
+struct allocation_tracker {
+	using toggle_function = void (*)();
+	using dump_function = int (*)(const char *);
+
+	toggle_function enable;
+	toggle_function disable;
+	dump_function dump;
+
+	explicit operator bool() const { return enable && disable && dump; }
+};
+
+allocation_tracker
+find_allocation_tracker()
+{
+	if (opts.alloc_stats_filename.empty())
+		return {};
+	return {
+		reinterpret_cast<allocation_tracker::toggle_function>(dlsym(RTLD_DEFAULT, "sortalloc_enable")),
+		reinterpret_cast<allocation_tracker::toggle_function>(dlsym(RTLD_DEFAULT, "sortalloc_disable")),
+		reinterpret_cast<allocation_tracker::dump_function>(dlsym(RTLD_DEFAULT, "sortalloc_dump")),
+	};
+}
 
 void
 open_log_file(void)
@@ -352,25 +379,109 @@ print_timing_results()
 	std::printf("%10.2f ms : PROCESS_CPUTIME\n", gettime_process_cputime());
 }
 
+std::string
+json_escape(std::string_view s)
+{
+	std::string out;
+	out.reserve(s.size() + 2);
+	for (unsigned char c : s) {
+		switch (c) {
+		case '"':  out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b";  break;
+		case '\f': out += "\\f";  break;
+		case '\n': out += "\\n";  break;
+		case '\r': out += "\\r";  break;
+		case '\t': out += "\\t";  break;
+		default:
+			if (c < 0x20) {
+				char buf[8];
+				std::snprintf(buf, sizeof buf, "\\u%04x", c);
+				out += buf;
+			} else {
+				out += static_cast<char>(c);
+			}
+		}
+	}
+	return out;
+}
+
+bool
+write_json_stats(size_t n)
+{
+	FILE *fp = std::fopen(opts.json_stats_filename.c_str(), "w");
+	if (!fp) {
+		std::fprintf(stderr,
+			"ERROR: --json-stats failed: unable to open '%s' "
+			"for writing: %s\n",
+			opts.json_stats_filename.c_str(), std::strerror(errno));
+		return false;
+	}
+	const int written = std::fprintf(fp,
+		"{\n"
+		"  \"algorithm\": \"%s\",\n"
+		"  \"multicore\": %s,\n"
+		"  \"core_mode\": \"%s\",\n"
+		"  \"input\": \"%s\",\n"
+		"  \"input_path\": \"%s\",\n"
+		"  \"n_strings\": %zu,\n"
+		"  \"wall_ms\": %.6f,\n"
+		"  \"user_ms\": %.6f,\n"
+		"  \"sys_ms\": %.6f,\n"
+		"  \"user_sys_ms\": %.6f,\n"
+		"  \"cputime_ms\": %.6f\n"
+		"}\n",
+		json_escape(opts.r->name).c_str(),
+		opts.r->multicore ? "true" : "false",
+		opts.r->multicore ? "multi" : "single",
+		json_escape(bazename(opts.input_filename)).c_str(),
+		json_escape(opts.input_filename).c_str(),
+		n,
+		gettime_wall_clock(),
+		gettime_user(),
+		gettime_sys(),
+		gettime_user_sys(),
+		gettime_process_cputime());
+	const int write_errno = errno;
+	const int closed = std::fclose(fp);
+	if (written < 0 || closed == EOF) {
+		std::fprintf(stderr, "ERROR: unable to write timing stats '%s': %s\n",
+			opts.json_stats_filename.c_str(), std::strerror(written < 0 ? write_errno : errno));
+		return false;
+	}
+	return true;
+}
+
 int
 run(const routine *r, unsigned char **strings, size_t n)
 {
 	int ret = 0;
+	const auto tracker = find_allocation_tracker();
 	std::puts("Timing ...");
 	if (opts.perf_control_fd > 0)
 		perf_control_enable(opts.perf_control_fd);
+	if (tracker)
+		tracker.enable();
 	STAP_PROBE2(sortstring, routine_start, r->name, n);
 	timing_start();
 	r->f(strings, n);
 	timing_stop();
 	STAP_PROBE2(sortstring, routine_done, r->name, n);
+	if (tracker)
+		tracker.disable();
 	if (opts.perf_control_fd > 0)
 		perf_control_disable(opts.perf_control_fd);
 	print_timing_results();
+	if (!opts.json_stats_filename.empty() && !write_json_stats(n))
+		ret = 1;
+	if (tracker && tracker.dump(opts.alloc_stats_filename.c_str()) != 0)
+		ret = 1;
 	if (opts.check_result) {
-		ret = check_result(strings, n);
-		if (ret == 0)
+		const int check_status = check_result(strings, n);
+		if (check_status == 0)
 			std::fprintf(stderr, "Check: GOOD\n");
+		else
+			ret = check_status;
 	}
 	if (opts.write)
 		write_result(strings, n);
@@ -404,6 +515,21 @@ print_alg_names_and_descs(void)
 			} else
 				std::printf("%-30s %s\n", routines[i]->name, routines[i]->desc);
 	}
+}
+
+void
+print_alg_names_json()
+{
+	auto [routines, routines_cnt] = routine_get_all();
+	std::printf("{\n");
+	for (unsigned i = 0; i < routines_cnt; ++i) {
+		std::printf("  \"%s\": {\"description\": \"%s\", \"multicore\": %s}%s\n",
+		            json_escape(routines[i]->name).c_str(),
+		            json_escape(routines[i]->desc).c_str(),
+		            routines[i]->multicore ? "true" : "false",
+		            i + 1 == routines_cnt ? "" : ",");
+	}
+	std::printf("}\n");
 }
 
 void
@@ -505,8 +631,9 @@ usage(void)
 	     "                      Enable perf just before sorting algorithm is called,\n"
 	     "                      and disable after returning from the call.\n"
 	     "                      See perf --control option.\n"
-	     "   -A,--algs        : Prints available algorithm names and descriptions.\n"
-	     "   -L,--alg-names   : Prints available algorithm names, useful for scripts.\n"
+	     "   -A,--algs        : Prints algorithm names and descriptions.\n"
+	     "   --algs-json      : Prints algorithm names and descriptions as JSON.\n"
+	     "   -L,--alg-names   : Prints algorithm names, useful for scripts.\n"
 	     "                      Example:\n"
 	     "                         for N in `./sortstring -L` ; do\n"
 	     "                                   ./sortstring $N input ; done\n"
@@ -514,6 +641,11 @@ usage(void)
 	     "                      Can be _very_ slow.\n"
 	     "   --write          : Writes sorted output to `/tmp/$USERNAME/alg.out'\n"
 	     "   --write=outfile  : Writes sorted output to `outfile'\n"
+	     "   --json-stats=FILE: Write a JSON object with timing results to FILE.\n"
+	     "                      The input filename must be valid UTF-8.\n"
+	     "   --alloc-stats=FILE Write per-sort allocation stats (peak, total, call\n"
+	     "                      counts) to FILE. Requires LD_PRELOAD of\n"
+	     "                      libsortalloc.so; otherwise the option is a no-op.\n"
 	     "   --hugetlb-text   : Place the input text into huge pages.\n"
 	     "   --hugetlb-ptrs   : Place the string pointer array into huge pages.\n"
 	     "                      HugeTLB requires kernel and hardware support.\n"
@@ -564,10 +696,13 @@ int main(int argc, char **argv)
 		{"check",          0, 0, 1003},
 		{"suffix-sorting", 0, 0, 1004},
 		{"write",          2, 0, 1005},
+		{"json-stats",     1, 0, 1008},
 		{"hugetlb-text",   0, 0, 1009},
 		{"hugetlb-ptrs",   0, 0, 1010},
 		{"raw",            0, 0, 1011},
 		{"perf-ctrl-fd",   1, 0, 1012},
+		{"alloc-stats",    1, 0, 1013},
+		{"algs-json",      0, 0, 1014},
 		{0,                0, 0, 0}
 	};
 	while (1) {
@@ -595,6 +730,9 @@ int main(int argc, char **argv)
 			if (optarg)
 				opts.write_filename = optarg;
 			break;
+		case 1008:
+			opts.json_stats_filename = optarg;
+			break;
 		case 1009:
 			opts.hugetlb_text = true;
 			break;
@@ -607,6 +745,12 @@ int main(int argc, char **argv)
 		case 1012:
 			opts.perf_control_fd = std::atoi(optarg);
 			break;
+		case 1013:
+			opts.alloc_stats_filename = optarg;
+			break;
+		case 1014:
+			print_alg_names_json();
+			return 0;
 		case '?':
 		default:
 			break;
@@ -637,6 +781,7 @@ int main(int argc, char **argv)
 			"ERROR: please specify input filename.\n");
 		return 1;
 	}
+	opts.input_filename = filename;
 	open_log_file();
 	if (log_file)
 		std::fprintf(log_file, "===START===\n");

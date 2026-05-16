@@ -1,1 +1,5 @@
 /build*
+/report/__pycache__
+/report/data
+/report/report.html
+sortstring_log

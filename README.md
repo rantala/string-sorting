@@ -53,8 +53,8 @@ Default compilation with GCC:
 
     $ git clone https://github.com/rantala/string-sorting.git
     $ cd string-sorting
-    $ cmake -B build -G Ninja && ninja -C build
-    $ ./build/sortstring
+    $ cmake -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build-release
+    $ ./build-release/sortstring
 
 Use a separate debug build for easier debugging:
 
@@ -125,3 +125,92 @@ requires CPU support, and properly adjusted kernel settings.
 The external library libhugetlbfs (https://github.com/libhugetlbfs/libhugetlbfs)
 can be used to replace all calls to malloc to use huge pages. If this library is
 used, the aforementioned options are not needed.
+
+
+HTML report creation
+--------------------
+
+Scripts under `report/` produce a comparison HTML report. The pipeline
+collects timings, top-down perf metrics/counters via `perf stat`, and per-sort
+allocation peak/total/calls. The first iteration runs without perf, and later
+iterations rotate perf metric groups to reduce multiplexing. A separate pass
+uses `libsortalloc.so` to measure allocations. The generated HTML includes
+git/build/platform metadata from the benchmark run.
+
+Requirements:
+  * Linux `perf` tool. No root needed for the default event set, but may
+    require adjusting `/proc/sys/kernel/perf_event_paranoid`.
+  * Glibc (the allocation tracker uses `malloc_usable_size`).
+  * Python 3.10+ for the report generator (standard library only).
+
+Pipeline:
+
+  1. **Configure** a Release build once (see Compilation above):
+
+         cmake -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+     `report/benchmark.py` runs `cmake --build` against this directory on
+     every invocation, so source edits are picked up automatically.
+
+  2. **Run** `./benchmark.py` from inside `report/`. Pass input files explicitly
+     with `--inputs` and use valid UTF-8 paths for JSON reporting. The scripts
+     produce these JSON files under `data/`:
+
+       - `run_<input>_<alg>_<iter>.json` — sortstring's own timing.
+       - `perf_<input>_<alg>_<iter>.json` — `perf stat -j` counters and
+         metrics for perf iterations.
+       - `perfmeta_<input>_<alg>_<iter>.json` — perf group used for that
+         iteration.
+       - `alloc_<input>_<alg>.json` — per-sort allocation stats from
+         `libsortalloc.so`.
+       - `meta.json` — git, build, platform, memory, and perf group
+         metadata.
+
+     A perf control file descriptor lets sortstring send enable and disable
+     commands around the sort. After all timing
+     and perf iterations, the benchmark runs each input and algorithm once
+     with `libsortalloc.so` preloaded and perf disabled. That extra run
+     contributes only allocation statistics, scoped to the sort. `--no-alloc`
+     skips the extra run.
+
+     The benchmark exits with a nonzero status if a run fails. It generates
+     a report when at least one timing iteration succeeds, and keeps the
+     per-run logs for diagnosing failures.
+
+  3. **Generate HTML** with `./generate-report.py` to produce `report.html`.
+     `benchmark.py` runs this step automatically at the end; run
+     `generate-report.py` manually when re-rendering existing data.
+
+`benchmark.py` flags (run `--help` for the full list):
+
+  | Flag            | Default                                                   |
+  |-----------------|-----------------------------------------------------------|
+  | `--build-dir`   | `../build-release` (relative to script); rebuilt at start |
+  | `--bin`         | `<build-dir>/sortstring`                                  |
+  | `--alloc-lib`   | `<build-dir>/libsortalloc.so`                             |
+  | `--no-alloc`    | disable LD_PRELOAD allocation tracking                    |
+  | `--algs ...`    | algorithm names (default: all from `--alg-names`)         |
+  | `--inputs ...`  | required input file paths                                 |
+  | `--outdir`      | `data`                                                    |
+  | `-o/--report`   | `report.html` generated after the benchmark               |
+  | `--iters`       | `7`                                                       |
+  | `--perf-groups` | auto-discovered top-down groups plus `basic-set`          |
+  | `--skip-build`  | skip the initial `cmake --build`                          |
+
+By default `benchmark.py` prefers AMD top-down groups when `perf list`
+exposes `PipelineL1`, otherwise Intel `TopdownL1`/`tma_*` groups, and falls
+back to a raw counter group. Pass `--perf-groups` to override the rotation;
+values with commas are passed as `perf stat -e`, other values as `perf stat
+-M`.
+
+`generate-report.py` flags:
+
+  | Flag           | Default       |
+  |----------------|---------------|
+  | `-d/--datadir` | `data`        |
+  | `-o/--output`  | `report.html` |
+
+Quick iteration:
+
+    cd report/
+    ./benchmark.py --algs quicksort msd_A --inputs /path/to/input.txt --iters 3

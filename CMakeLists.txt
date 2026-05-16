@@ -131,7 +131,7 @@ if(ENABLE_CLANG_ANALYZER)
 endif()
 
 add_executable(sortstring src/sortstring.cpp ${EXTERNAL_SRCS})
-target_link_libraries(sortstring PRIVATE sortstring_internal rt)
+target_link_libraries(sortstring PRIVATE sortstring_internal rt ${CMAKE_DL_LIBS})
 
 # Allocation tracker, LD_PRELOAD'd by the benchmark scripts to scope memory
 # accounting to the actual sorting routine. Glibc only.

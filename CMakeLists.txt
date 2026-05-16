@@ -33,6 +33,7 @@ set(MARCH "native" CACHE STRING
 check_include_file(sys/sdt.h HAVE_SYS_SDT_H)
 
 find_package(OpenMP REQUIRED)
+find_package(Threads REQUIRED)
 
 add_compile_options(-Wall -Wextra -march=${MARCH})
 add_compile_options(
@@ -131,6 +132,13 @@ endif()
 
 add_executable(sortstring src/sortstring.cpp ${EXTERNAL_SRCS})
 target_link_libraries(sortstring PRIVATE sortstring_internal rt)
+
+# Allocation tracker, LD_PRELOAD'd by the benchmark scripts to scope memory
+# accounting to the actual sorting routine. Glibc only.
+add_library(sortalloc SHARED src/sortalloc.c)
+target_link_libraries(sortalloc PRIVATE dl Threads::Threads)
+set_target_properties(sortalloc PROPERTIES
+	C_STANDARD 11 C_STANDARD_REQUIRED YES)
 
 add_executable(unit-test unit-test/main.cpp ${EXTERNAL_SRCS})
 target_link_libraries(unit-test PRIVATE sortstring_internal_unittest rt)

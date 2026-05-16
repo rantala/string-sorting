@@ -40,7 +40,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -50,9 +49,7 @@ struct {
 	std::string write_filename;
 	bool suffixsorting    = false;
 	bool check_result     = false;
-	bool oprofile         = false;
 	bool write            = false;
-	bool xml_stats        = false;
 	bool hugetlb_text     = false;
 	bool hugetlb_pointers = false;
 	bool text_raw         = false;
@@ -104,36 +101,6 @@ void
 perf_control_disable(int fd)
 {
 	perf_control_write(fd, "disable\n");
-}
-
-void
-opcontrol_start(void)
-{
-	int ret = std::system("opcontrol --start");
-	if (ret == -1 || WIFEXITED(ret) == 0 || WEXITSTATUS(ret) != 0) {
-		std::fprintf(stderr, "ERROR: opcontrol --start failed.\n");
-		if (log_file)
-			std::fprintf(log_file,
-		             "FATAL: opcontrol --start failed. "
-			     "ret=%d, WIFEXITED=%d, WEXITSTATUS=%d\n",
-			     ret, WIFEXITED(ret), WEXITSTATUS(ret));
-		std::exit(1);
-	}
-}
-
-void
-opcontrol_stop(void)
-{
-	int ret = std::system("opcontrol --stop");
-	if (ret == -1 || WIFEXITED(ret) == 0 || WEXITSTATUS(ret) != 0) {
-		std::fprintf(stderr, "ERROR: opcontrol --stop failed.");
-		if (log_file)
-			std::fprintf(log_file,
-		             "FATAL: opcontrol --stop failed. "
-			     "ret=%d, WIFEXITED=%d, WEXITSTATUS=%d\n",
-			     ret, WIFEXITED(ret), WEXITSTATUS(ret));
-		std::exit(1);
-	}
 }
 
 std::string
@@ -376,19 +343,7 @@ write_result(unsigned char **strings, size_t n)
 }
 
 void
-print_timing_results_xml(void)
-{
-	/*
-	"<event>\n"
-	"  <algorithm num=\""<<algnum<<"\" name=\""<<algname<<"\"/>\n"
-	"  <input fullpath=\""<<filename<<"\" n=\""<<n<<"\"/>\n"
-	"  <time seconds=\""<<time<<"\"/>\n"
-	"</event>";
-	*/
-}
-
-void
-print_timing_results_human(void)
+print_timing_results()
 {
 	std::printf("%10.2f ms : wall-clock\n", gettime_wall_clock());
 	std::printf("%10.2f ms : user\n", gettime_user());
@@ -397,22 +352,11 @@ print_timing_results_human(void)
 	std::printf("%10.2f ms : PROCESS_CPUTIME\n", gettime_process_cputime());
 }
 
-void
-print_timing_results(void)
-{
-	if (opts.xml_stats)
-		print_timing_results_xml();
-	else
-		print_timing_results_human();
-}
-
 int
 run(const routine *r, unsigned char **strings, size_t n)
 {
 	int ret = 0;
 	std::puts("Timing ...");
-	if (opts.oprofile)
-		opcontrol_start();
 	if (opts.perf_control_fd > 0)
 		perf_control_enable(opts.perf_control_fd);
 	STAP_PROBE2(sortstring, routine_start, r->name, n);
@@ -420,8 +364,6 @@ run(const routine *r, unsigned char **strings, size_t n)
 	r->f(strings, n);
 	timing_stop();
 	STAP_PROBE2(sortstring, routine_done, r->name, n);
-	if (opts.oprofile)
-		opcontrol_stop();
 	if (opts.perf_control_fd > 0)
 		perf_control_disable(opts.perf_control_fd);
 	print_timing_results();
@@ -563,10 +505,6 @@ usage(void)
 	     "                      Enable perf just before sorting algorithm is called,\n"
 	     "                      and disable after returning from the call.\n"
 	     "                      See perf --control option.\n"
-	     "   --oprofile       : Executes `oprofile --start' just before calling the\n"
-	     "                      actual sorting algorithm, and `oprofile --stop' after\n"
-	     "                      returning from the call. Can be used to obtain more\n"
-	     "                      accurate statistics with OProfile.\n"
 	     "   -A,--algs        : Prints available algorithm names and descriptions.\n"
 	     "   -L,--alg-names   : Prints available algorithm names, useful for scripts.\n"
 	     "                      Example:\n"
@@ -576,7 +514,6 @@ usage(void)
 	     "                      Can be _very_ slow.\n"
 	     "   --write          : Writes sorted output to `/tmp/$USERNAME/alg.out'\n"
 	     "   --write=outfile  : Writes sorted output to `outfile'\n"
-	     "   --xml-stats      : Outputs statistics in XML (default: human readable)\n"
 	     "   --hugetlb-text   : Place the input text into huge pages.\n"
 	     "   --hugetlb-ptrs   : Place the string pointer array into huge pages.\n"
 	     "                      HugeTLB requires kernel and hardware support.\n"
@@ -627,8 +564,6 @@ int main(int argc, char **argv)
 		{"check",          0, 0, 1003},
 		{"suffix-sorting", 0, 0, 1004},
 		{"write",          2, 0, 1005},
-		{"oprofile",       0, 0, 1007},
-		{"xml-stats",      0, 0, 1008},
 		{"hugetlb-text",   0, 0, 1009},
 		{"hugetlb-ptrs",   0, 0, 1010},
 		{"raw",            0, 0, 1011},
@@ -659,12 +594,6 @@ int main(int argc, char **argv)
 			opts.write = true;
 			if (optarg)
 				opts.write_filename = optarg;
-			break;
-		case 1007:
-			opts.oprofile = true;
-			break;
-		case 1008:
-			opts.xml_stats = true;
 			break;
 		case 1009:
 			opts.hugetlb_text = true;

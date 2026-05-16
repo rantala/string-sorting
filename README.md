@@ -125,15 +125,3 @@ requires CPU support, and properly adjusted kernel settings.
 The external library libhugetlbfs (https://github.com/libhugetlbfs/libhugetlbfs)
 can be used to replace all calls to malloc to use huge pages. If this library is
 used, the aforementioned options are not needed.
-
-
-HTML report creation
---------------------
-
-Requirements:
-  * OProfile for most measurements, probably also requires root privileges.
-     - The default settings use Intel Core 2 specific events. When profiling on
-       other platforms, you will most likely need to modify the scripts in the
-       report/ directory.
-  * /usr/bin/memusage for measuring the memory peak usage. This is a GNU libc
-    utility.

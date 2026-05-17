@@ -35,6 +35,9 @@ check_include_file(sys/sdt.h HAVE_SYS_SDT_H)
 find_package(OpenMP REQUIRED)
 
 add_compile_options(-Wall -Wextra -march=${MARCH})
+add_compile_options(
+	$<$<COMPILE_LANG_AND_ID:C,GNU>:-frecord-gcc-switches>
+	$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-frecord-gcc-switches>)
 
 string(APPEND CMAKE_C_FLAGS_RELEASE          " -g")
 string(APPEND CMAKE_CXX_FLAGS_RELEASE        " -g")

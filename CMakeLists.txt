@@ -133,6 +133,8 @@ endif()
 add_executable(sortstring src/sortstring.cpp ${EXTERNAL_SRCS})
 target_link_libraries(sortstring PRIVATE sortstring_internal rt ${CMAKE_DL_LIBS})
 
+add_executable(test-data-generate src/test-data-generate.cpp)
+
 # Allocation tracker, LD_PRELOAD'd by the benchmark scripts to scope memory
 # accounting to the actual sorting routine. Glibc only.
 add_library(sortalloc SHARED src/sortalloc.c)
@@ -146,4 +148,7 @@ target_compile_definitions(unit-test PRIVATE UNIT_TEST)
 
 set_target_properties(sortstring unit-test PROPERTIES
 	C_STANDARD 99   C_STANDARD_REQUIRED YES
+	CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+
+set_target_properties(test-data-generate PROPERTIES
 	CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)

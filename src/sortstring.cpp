@@ -9,6 +9,7 @@
 #include "util/sdt.h"
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <libgen.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -38,7 +40,8 @@ struct {
 	bool hugetlb_text     = false;
 	bool hugetlb_pointers = false;
 	bool text_raw         = false;
-	int perf_control_fd   = 0;
+	int perf_control_fd   = -1;
+	int perf_ack_fd       = -1;
 } opts;
 
 FILE *log_file;
@@ -81,11 +84,33 @@ open_log_file(void)
 		setlinebuf(log_file);
 }
 
+bool
+parse_perf_control_fds(const char *arg)
+{
+	const char *end = arg + std::strlen(arg);
+	const auto control = std::from_chars(arg, end, opts.perf_control_fd);
+	if (control.ec != std::errc{} || opts.perf_control_fd < 0)
+		return false;
+
+	opts.perf_ack_fd = -1;
+	if (control.ptr == end)
+		return true;
+	if (*control.ptr != ',')
+		return false;
+
+	const auto ack = std::from_chars(control.ptr + 1, end, opts.perf_ack_fd);
+	return ack.ec == std::errc{} && ack.ptr == end && opts.perf_ack_fd >= 0 &&
+	       opts.perf_ack_fd != opts.perf_control_fd;
+}
+
 void
 perf_control_write(int fd, const char *msg)
 {
 	ssize_t len = (ssize_t)std::strlen(msg);
-	ssize_t ret = write(fd, msg, len);
+	ssize_t ret;
+	do {
+		ret = write(fd, msg, len);
+	} while (ret < 0 && errno == EINTR);
 	if (ret != len) {
 		int err = errno;
 		std::fprintf(stderr,
@@ -100,15 +125,41 @@ perf_control_write(int fd, const char *msg)
 }
 
 void
-perf_control_enable(int fd)
+perf_control_command(const char *msg)
 {
-	perf_control_write(fd, "enable\n");
-}
+	perf_control_write(opts.perf_control_fd, msg);
+	if (opts.perf_ack_fd < 0)
+		return;
 
-void
-perf_control_disable(int fd)
-{
-	perf_control_write(fd, "disable\n");
+	// Both perf and its workload inherit the pipe ends. Bound the wait
+	// because a missing acknowledgement may never produce EOF.
+	constexpr int ack_timeout_ms = 5000;
+	pollfd ack_fd{opts.perf_ack_fd, POLLIN, 0};
+	int ready;
+	do {
+		ready = poll(&ack_fd, 1, ack_timeout_ms);
+	} while (ready < 0 && errno == EINTR);
+	if (ready == 0) {
+		std::fprintf(stderr, "ERROR: timed out waiting for perf acknowledgement\n");
+		std::exit(1);
+	}
+	if (ready < 0 || !(ack_fd.revents & POLLIN)) {
+		std::fprintf(stderr, "ERROR: unable to read perf acknowledgement fd\n");
+		std::exit(1);
+	}
+
+	// perf sends the whole acknowledgement in one write and may include a NUL.
+	constexpr char expected[] = "ack\n";
+	char ack[sizeof expected]{};
+	ssize_t n;
+	do {
+		n = read(opts.perf_ack_fd, ack, sizeof ack);
+	} while (n < 0 && errno == EINTR);
+	if (n < static_cast<ssize_t>(sizeof expected - 1) ||
+	    std::memcmp(ack, expected, sizeof expected) != 0) {
+		std::fprintf(stderr, "ERROR: invalid perf acknowledgement\n");
+		std::exit(1);
+	}
 }
 
 std::string
@@ -439,8 +490,8 @@ run(const routine *r, unsigned char **strings, size_t n)
 	int ret = 0;
 	const auto tracker = find_allocation_tracker();
 	std::puts("Timing ...");
-	if (opts.perf_control_fd > 0)
-		perf_control_enable(opts.perf_control_fd);
+	if (opts.perf_control_fd >= 0)
+		perf_control_command("enable\n");
 	if (tracker)
 		tracker.enable();
 	STAP_PROBE2(sortstring, routine_start, r->name, n);
@@ -450,8 +501,8 @@ run(const routine *r, unsigned char **strings, size_t n)
 	STAP_PROBE2(sortstring, routine_done, r->name, n);
 	if (tracker)
 		tracker.disable();
-	if (opts.perf_control_fd > 0)
-		perf_control_disable(opts.perf_control_fd);
+	if (opts.perf_control_fd >= 0)
+		perf_control_command("disable\n");
 	print_timing_results();
 	if (!opts.json_stats_filename.empty() && !write_json_stats(n))
 		ret = 1;
@@ -608,9 +659,9 @@ usage(void)
 	     "Options:\n"
 	     "   --check          : Tries to check output for validity. Might not catch\n"
 	     "                      all errors. Prints a warning when errors found.\n"
-	     "   --perf-ctrl-fd=FD  Use file descriptor to control perf tool.\n"
-	     "                      Enable perf just before sorting algorithm is called,\n"
-	     "                      and disable after returning from the call.\n"
+	     "   --perf-ctrl-fd=FD[,ACK_FD]\n"
+	     "                      Enable perf before sorting and disable it after sorting.\n"
+	     "                      Wait for acknowledgements if ACK_FD is supplied.\n"
 	     "                      See perf --control option.\n"
 	     "   -A,--algs        : Prints algorithm names and descriptions.\n"
 	     "   --algs-json      : Prints algorithm names and descriptions as JSON.\n"
@@ -644,9 +695,9 @@ usage(void)
 	     "   ./sortstring --check --suffix-sorting quicksort ~/testdata/text\n"
 	     "\n"
 	     "   # Perf tool and control file descriptor:\n"
-	     "   mkfifo ctrl && exec 9<>ctrl && rm ctrl"
-	         " && perf stat --delay=-1 --control=fd:9"
-		 " -- taskset -c 0 ./sortstring --perf-ctrl-fd=9 quicksort testfile"
+	     "   mkfifo ctrl ack && exec 9<>ctrl 8<>ack && rm ctrl ack\n"
+	     "   perf stat --delay=-1 --control=fd:9,8"
+	     " -- ./sortstring --perf-ctrl-fd=9,8 quicksort testfile"
 	     "\n");
 }
 
@@ -724,7 +775,11 @@ int main(int argc, char **argv)
 			opts.text_raw = true;
 			break;
 		case 1012:
-			opts.perf_control_fd = std::atoi(optarg);
+			if (!parse_perf_control_fds(optarg)) {
+				std::fprintf(stderr,
+					"ERROR: expected --perf-ctrl-fd=FD[,ACK_FD] with distinct descriptors\n");
+				return 1;
+			}
 			break;
 		case 1013:
 			opts.alloc_stats_filename = optarg;

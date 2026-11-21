@@ -18,7 +18,7 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 BASIC_SET_COUNTERS = (
@@ -154,22 +154,17 @@ def run_perf(bin_path: Path, alg: str, inp: Path, iteration: int,
     group_name, group_kind, group_spec = perf_group
     perfmeta.unlink(missing_ok=True)
 
-    # Set up a single FIFO whose fd is shared between perf (--control) and
-    # sortstring (--perf-ctrl-fd), so perf only counts the sort itself.
-    # O_RDWR on a FIFO opens both ends in one fd, avoiding the block-until-
-    # reader semantics of O_WRONLY-only opens.
-    tmpdir = Path(tempfile.mkdtemp(prefix="benchctrl_"))
-    fifo = tmpdir / "ctrl"
-    os.mkfifo(fifo)
-    fd = os.open(fifo, os.O_RDWR)
-    os.unlink(fifo)
-    tmpdir.rmdir()
-    os.set_inheritable(fd, True)
+    with ExitStack() as cleanup:
+        control_read, control_write = os.pipe()
+        cleanup.callback(os.close, control_read)
+        cleanup.callback(os.close, control_write)
+        ack_read, ack_write = os.pipe()
+        cleanup.callback(os.close, ack_read)
+        cleanup.callback(os.close, ack_write)
 
-    try:
         cmd: list[str] = [
             "perf", "stat",
-            "--delay=-1", f"--control=fd:{fd}",
+            "--delay=-1", f"--control=fd:{control_read},{ack_write}",
             "-j",
         ]
         if group_kind == "metric":
@@ -182,7 +177,7 @@ def run_perf(bin_path: Path, alg: str, inp: Path, iteration: int,
         ]
         cmd += [
             str(bin_path),
-            f"--perf-ctrl-fd={fd}",
+            f"--perf-ctrl-fd={control_write},{ack_read}",
             f"--json-stats={stats}",
         ]
         if raw:
@@ -190,11 +185,8 @@ def run_perf(bin_path: Path, alg: str, inp: Path, iteration: int,
         cmd += [alg, str(inp)]
 
         if not run_logged(cmd, log, (stats, perfout),
-                          pass_fds=(fd,)):
+                          pass_fds=(control_read, control_write, ack_read, ack_write)):
             return False
-
-    finally:
-        os.close(fd)
 
     perfmeta.write_text(json.dumps({
         "group_name": group_name,

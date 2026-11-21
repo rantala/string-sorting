@@ -166,8 +166,8 @@ Pipeline:
        - `meta.json` — git, build, platform, memory, and perf group
          metadata.
 
-     A perf control file descriptor lets sortstring send enable and disable
-     commands around the sort. After all timing
+     With `--perf-ctrl-fd=FD,ACK_FD`, sortstring waits for perf to acknowledge
+     the enable and disable commands that bracket the sort. After all timing
      and perf iterations, the benchmark runs each input and algorithm once
      with `libsortalloc.so` preloaded and perf disabled. That extra run
      contributes only allocation statistics, scoped to the sort. `--no-alloc`

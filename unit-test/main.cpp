@@ -11,6 +11,12 @@ static int cmp(int a, int b);
 #include <algorithm>
 #include <iostream>
 #include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <random>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <utility>
@@ -204,71 +210,247 @@ test_insertion_sort()
 		assert(strcmp_u(input[1], "aaaa2") == 0);
 		assert(strcmp_u(input[2], "aaaa3") == 0);
 	}
+	{
+		unsigned char first[] = {'A', 'p', 'r', 'e', 'f', 0xff, 0};
+		unsigned char second[] = {'B', 'p', 'r', 'e', 'f', 0xff, 0};
+		unsigned char lower[] = {'C', 'p', 'r', 'e', 'f', 0x80, 0};
+		unsigned char prefix[] = {'D', 'p', 'r', 'e', 'f', 0};
+		std::array<unsigned char*, 4> input{first, lower, second, prefix};
+		insertion_sort(input.data(), input.size(), 1);
+		assert((input == std::array<unsigned char*, 4>{prefix, lower, first, second}));
+	}
+}
+
+// An input for test_routines(): NUL-terminated strings packed into one
+// buffer, like sortstring's input, and the expected order of their contents.
+struct routine_input {
+	std::string name;
+	std::vector<unsigned char> text;
+	std::vector<unsigned char *> strings;
+	std::vector<unsigned char *> expected;
+	std::pair<uint64_t, uint64_t> digest;
+};
+
+// Order-independent digest of a pointer array; a sort must preserve it.
+static std::pair<uint64_t, uint64_t>
+pointer_digest(const std::vector<unsigned char *> &strings)
+{
+	uint64_t sum = 0, mixed = 0;
+	for (unsigned char *s : strings) {
+		uint64_t x = (uintptr_t)s;
+		sum += x;
+		x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+		x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+		mixed += x ^ (x >> 31);
+	}
+	return {sum, mixed};
 }
 
 static void
-test_routines()
+add_routine_input(std::vector<routine_input> &inputs, std::string name,
+                  const std::vector<std::string> &strings)
+{
+	routine_input in;
+	in.name = std::move(name);
+	std::vector<size_t> offsets;
+	for (const auto &s : strings) {
+		assert(s.find('\0') == s.npos);
+		offsets.push_back(in.text.size());
+		in.text.insert(in.text.end(), s.begin(), s.end());
+		in.text.push_back(0);
+	}
+	for (size_t offset : offsets)
+		in.strings.push_back(in.text.data() + offset);
+	in.expected = in.strings;
+	std::stable_sort(in.expected.begin(), in.expected.end(),
+	                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
+	in.digest = pointer_digest(in.strings);
+	inputs.push_back(std::move(in));
+}
+
+static std::vector<routine_input>
+routine_inputs()
+{
+	std::vector<routine_input> inputs;
+	// std::mt19937_64 output is fixed by the standard, so every standard
+	// library generates the same inputs.
+	std::mt19937_64 rng(20261121);
+	auto below = [&](size_t n) { return size_t(rng() % n); };
+	auto random_string = [&](std::string_view alphabet, size_t min, size_t max) {
+		std::string s(min + below(max - min + 1), ' ');
+		for (char &c : s)
+			c = alphabet[below(alphabet.size())];
+		return s;
+	};
+	auto random_strings = [&](size_t n, std::string_view alphabet, size_t min, size_t max) {
+		std::vector<std::string> v;
+		for (size_t i = 0; i < n; ++i)
+			v.push_back(random_string(alphabet, min, max));
+		return v;
+	};
+	auto shuffle = [&](std::vector<std::string> &v) {
+		for (size_t i = v.size(); i > 1; --i)
+			std::swap(v[i - 1], v[below(i)]);
+	};
+	std::string bytes;
+	for (int c = 1; c < 256; ++c)
+		bytes += char(c);
+	const std::string_view text = "abcdefghijklmnopqrstuvwxyz0123456789./:-_?=&";
+
+	// Identical strings, strings that are prefixes of each other, and a
+	// few distinct values, at the sizes tested before.
+	for (size_t k = 0; k < 2000; k += 200)
+		add_routine_input(inputs, "aaa x" + std::to_string(k),
+		                  std::vector<std::string>(k, "aaa"));
+	for (size_t k = 0; k < 1000; k += 200) {
+		std::vector<std::string> v;
+		for (size_t i = 0; i < k; ++i)
+			v.insert(v.end(), {"bb", "a", "bbb"});
+		add_routine_input(inputs, "bb,a,bbb x" + std::to_string(k), v);
+	}
+	for (size_t k = 0; k < 10000; k += 2000) {
+		std::vector<std::string> v;
+		for (size_t i = 0; i < k; ++i)
+			v.push_back(std::string(9, char('a' + i % 30)));
+		add_routine_input(inputs, "30 letters x" + std::to_string(k), v);
+	}
+
+	// Random bytes, including empty strings and bytes >= 0x80, at sizes
+	// around the small-input thresholds of the routines.
+	for (size_t n : {1, 2, 3, 15, 16, 17, 19, 20, 21, 31, 32, 33, 63, 64, 65,
+	                 127, 128, 129, 255, 256, 257, 1023, 1024, 1025,
+	                 4095, 4096, 4097, 8191, 8192, 8193})
+		add_routine_input(inputs, "bytes n=" + std::to_string(n),
+		                  random_strings(n, bytes, 0, 24));
+	add_routine_input(inputs, "bytes n=20000", random_strings(20000, bytes, 0, 40));
+
+	// Large enough for the 16-bit passes, bursting, and parallel splitting.
+	add_routine_input(inputs, "text n=100000", random_strings(100000, text, 0, 60));
+	add_routine_input(inputs, "acgt n=50000", random_strings(50000, "acgt", 20, 60));
+	{
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 100000; ++i)
+			v.push_back(std::string(below(4), 'a'));
+		add_routine_input(inputs, "four values n=100000", v);
+	}
+
+	// Already sorted and reverse sorted inputs.
+	{
+		auto v = random_strings(20000, text, 0, 30);
+		std::sort(v.begin(), v.end());
+		add_routine_input(inputs, "sorted text n=20000", v);
+		std::reverse(v.begin(), v.end());
+		add_routine_input(inputs, "reverse sorted text n=20000", v);
+	}
+
+	// A 300-byte common prefix, cut at lengths around 8, 16, 64 and 256
+	// bytes, followed by short suffixes with many ties.
+	{
+		const std::string prefix = random_string(text, 300, 300);
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 5000; ++i) {
+			static const size_t cuts[] = {0, 1, 7, 8, 9, 15, 16, 17,
+			                              63, 64, 65, 255, 256, 257, 300};
+			v.push_back(prefix.substr(0, cuts[below(std::size(cuts))]) +
+			            random_string("ab", 0, 12));
+		}
+		add_routine_input(inputs, "long common prefix n=5000", v);
+	}
+
+	// Every string is a prefix of the longer ones.
+	{
+		std::vector<std::string> v;
+		for (size_t len = 0; len <= 520; ++len) {
+			v.push_back(std::string(len, 'x'));
+			v.push_back(std::string(len, 'x'));
+		}
+		shuffle(v);
+		add_routine_input(inputs, "prefix chain n=1042", v);
+	}
+
+	// Few distinct strings of bytes on both sides of the sign bit.
+	{
+		const auto distinct = random_strings(64, "\x01\x7f\x80\xfe\xff", 0, 24);
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 20000; ++i)
+			v.push_back(distinct[below(distinct.size())]);
+		add_routine_input(inputs, "signed bytes n=20000", v);
+	}
+
+	// Every one-byte string, and empty strings, four times each.
+	{
+		std::vector<std::string> v;
+		for (int copy = 0; copy < 4; ++copy) {
+			v.push_back("");
+			for (char c : bytes)
+				v.push_back(std::string(1, c));
+		}
+		shuffle(v);
+		add_routine_input(inputs, "single bytes n=1024", v);
+	}
+
+	// Three runs of 11 for a 3-way merge: the first two start with equal
+	// strings, which are a prefix of the first string of the third run.
+	{
+		std::vector<std::string> v;
+		for (const char *first : {"a", "a", "ab"}) {
+			v.push_back(first);
+			v.insert(v.end(), 10, "z");
+		}
+		add_routine_input(inputs, "equal pair, prefix of third run n=33", v);
+	}
+	return inputs;
+}
+
+// Returns an empty string if the output is correct, the problem otherwise.
+static std::string
+check_routine_output(const routine_input &in,
+                     const std::vector<unsigned char *> &actual)
+{
+	for (size_t i = 0; i < actual.size(); ++i)
+		if (strcmp_u(actual[i], in.expected[i]) != 0)
+			return "wrong string at position " + std::to_string(i) +
+			       " of " + std::to_string(actual.size());
+	if (pointer_digest(actual) != in.digest)
+		return "output pointers are not a permutation of the input";
+	return "";
+}
+
+// Tests every registered routine, or only the named ones if any.
+static void
+test_routines(const std::vector<std::string_view> &only = {})
 {
 	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
 
+	const auto inputs = routine_inputs();
 	auto [routines, routines_cnt] = routine_get_all();
+	std::vector<std::string> failures;
 
+	for (std::string_view name : only)
+		assert(std::any_of(routines, routines + routines_cnt,
+		                   [&](auto *r) { return name == r->name; }));
 	for (unsigned i=0; i < routines_cnt; ++i) {
+		if (!only.empty() && std::find(only.begin(), only.end(),
+		                               routines[i]->name) == only.end())
+			continue;
 		std::cerr << __PRETTY_FUNCTION__
-			<< " [" << routines[i]->name << ']' << std::endl;
-
-		for (size_t k=0; k < 2000; k += 200) {
-			std::vector<char *> input;
-			for (size_t i=0; i < k; ++i)
-				input.push_back(strdup("aaa"));
-
-			const size_t n = input.size();
-			routines[i]->f((unsigned char **)input.data(), n);
-
-			for (size_t i=0; i < n; ++i)
-				assert(strcmp(input[i], "aaa") == 0);
-			assert(check_result((unsigned char**)input.data(), n) == 0);
-			for (size_t i=0; i < n; ++i)
-				free(input[i]);
+			<< " [" << routines[i]->name << "] " << std::flush;
+		const auto start = std::chrono::steady_clock::now();
+		for (const auto &in : inputs) {
+			auto actual = in.strings;
+			routines[i]->f(actual.data(), actual.size());
+			const std::string problem = check_routine_output(in, actual);
+			if (!problem.empty())
+				failures.push_back(std::string(routines[i]->name) +
+					" on '" + in.name + "': " + problem);
 		}
-		for (size_t k=0; k < 1000; k += 200) {
-			std::vector<char *> input;
-			for (size_t i=0; i < k; ++i) {
-				input.push_back(strdup("bb"));
-				input.push_back(strdup("a"));
-				input.push_back(strdup("bbb"));
-			}
-
-			const size_t n = input.size();
-			routines[i]->f((unsigned char **)input.data(), n);
-
-			for (size_t i=0*(n/3); i < 1*(n/3); ++i)
-				assert(strcmp(input[i], "a") == 0);
-			for (size_t i=1*(n/3); i < 2*(n/3); ++i)
-				assert(strcmp(input[i], "bb") == 0);
-			for (size_t i=2*(n/3); i < 3*(n/3); ++i)
-				assert(strcmp(input[i], "bbb") == 0);
-			assert(check_result((unsigned char**)input.data(), n) == 0);
-			for (size_t i=0; i < n; ++i)
-				free(input[i]);
-		}
-		for (size_t k=0; k < 10000; k += 2000) {
-			std::vector<char *> input;
-			for (size_t i=0; i < k; ++i) {
-				char buf[10];
-				memset(buf, 'a'+(i%30), sizeof(buf)-1);
-				buf[sizeof(buf)-1] = 0;
-				input.push_back(strdup(buf));
-			}
-
-			const size_t n = input.size();
-			routines[i]->f((unsigned char **)input.data(), n);
-			// for (size_t i=0; i < n; ++i) std::cerr<<input[i]<<'\n';
-			assert(check_result((unsigned char**)input.data(), n) == 0);
-			for (size_t i=0; i < n; ++i)
-				free(input[i]);
-		}
+		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - start);
+		std::cerr << elapsed.count() << " ms" << std::endl;
 	}
+	for (const auto &failure : failures)
+		std::cerr << "FAIL: " << failure << std::endl;
+	assert(failures.empty());
 }
 
 static void
@@ -340,9 +522,15 @@ test_msd_ce_large_inputs()
 
 struct OK { ~OK() { std::cerr << "*** All OK ***\n"; } };
 
-int main()
+int main(int argc, char **argv)
 {
 	OK ok;
+
+	// "unit-test NAME..." tests only the named sort routines.
+	if (argc > 1) {
+		test_routines(std::vector<std::string_view>(argv + 1, argv + argc));
+		return 0;
+	}
 
 	test_loser_tree();
 

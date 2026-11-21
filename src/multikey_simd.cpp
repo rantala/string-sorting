@@ -21,6 +21,7 @@
 #include "util/insertion_sort.h"
 #include "util/get_char.h"
 #include "util/median.h"
+#include "util/simd_buckets.h"
 #include <inttypes.h>
 #include <iostream>
 #include <cassert>
@@ -252,7 +253,23 @@ get_bucket(CharT c, CharT pivot)
         return ((c > pivot) << 1) | (c == pivot);
 }
 
-template <typename CharT>
+using simd_buckets::isa;
+
+template <isa Isa, bool Prefetch = false, typename CharT>
+static void fill_buckets(unsigned char **strings, size_t n, uint8_t *oracle,
+                         CharT pivot, size_t depth)
+{
+	if constexpr (Isa == isa::sse2) {
+		const size_t vector_size = n - n % 16;
+		calculate_bucketsizes_sse<Prefetch>(strings, vector_size, oracle, pivot, depth);
+		for (size_t i = vector_size; i < n; ++i)
+			oracle[i] = get_bucket(get_char<CharT>(strings[i], depth), pivot);
+	} else {
+		simd_buckets::fill<Isa, Prefetch>(strings, n, oracle, std::array<CharT, 1>{pivot}, depth);
+	}
+}
+
+template <typename CharT, isa Isa = isa::sse2>
 static void
 multikey_simd(unsigned char** strings, size_t N, size_t depth)
 {
@@ -267,13 +284,8 @@ multikey_simd(unsigned char** strings, size_t N, size_t depth)
 	if (!oracle) abort();
 	std::array<size_t, 3> bucketsize;
 	bucketsize.fill(0);
-	size_t i=N-N%16;
-	calculate_bucketsizes_sse<false>(strings, i, oracle, partval, depth);
-	for (; i < N; ++i)
-		oracle[i] = get_bucket(
-				get_char<CharT>(strings[i], depth),
-				partval);
-	for (i=0; i < N; ++i)
+	fill_buckets<Isa>(strings, N, oracle, partval, depth);
+	for (size_t i=0; i < N; ++i)
 		++bucketsize[oracle[i]];
 	assert(bucketsize[0] + bucketsize[1] + bucketsize[2] == N);
 	unsigned char** sorted =
@@ -289,11 +301,11 @@ multikey_simd(unsigned char** strings, size_t N, size_t depth)
 	std::copy(sorted, sorted+N, strings);
 	free(sorted);
 	_mm_free(oracle);
-	multikey_simd<CharT>(strings, bucketsize[0], depth);
+	multikey_simd<CharT, Isa>(strings, bucketsize[0], depth);
 	if (not is_end(partval))
-		multikey_simd<CharT>(strings+bucketsize[0],
+		multikey_simd<CharT, Isa>(strings+bucketsize[0],
 				bucketsize[1], depth+sizeof(CharT));
-	multikey_simd<CharT>(strings+bucketsize[0]+bucketsize[1],
+	multikey_simd<CharT, Isa>(strings+bucketsize[0]+bucketsize[1],
 			bucketsize[2], depth);
 }
 
@@ -317,7 +329,7 @@ ROUTINE_REGISTER_SINGLECORE(multikey_simd4,
  * Same as multikey_simd(), but "sorted" and "oracle" memory is preallocated,
  * and prefetching is done to try to speed up string accesses.
  */
-template <typename CharT>
+template <typename CharT, isa Isa>
 static void
 multikey_simd_b(unsigned char** strings, size_t N, size_t depth,
 		unsigned char** restrict sorted, uint8_t* restrict oracle)
@@ -330,13 +342,8 @@ multikey_simd_b(unsigned char** strings, size_t N, size_t depth,
 	CharT partval = pseudo_median<CharT>(strings, N, depth);
 	std::array<size_t, 3> bucketsize;
 	bucketsize.fill(0);
-	size_t i=N-N%16;
-	calculate_bucketsizes_sse<true>(strings, i, oracle, partval, depth);
-	for (; i < N; ++i)
-		oracle[i] = get_bucket(
-				get_char<CharT>(strings[i], depth),
-				partval);
-	for (i=0; i < N; ++i) {
+	fill_buckets<Isa, true>(strings, N, oracle, partval, depth);
+	for (size_t i=0; i < N; ++i) {
 		__builtin_prefetch(&oracle[i+1]);
 		++bucketsize[oracle[i]];
 	}
@@ -350,17 +357,18 @@ multikey_simd_b(unsigned char** strings, size_t N, size_t depth,
 		sorted[bucketindex[oracle[i]]++] = strings[i];
 	}
 	std::copy(sorted, sorted+N, strings);
-	multikey_simd_b<CharT>(strings, bucketsize[0], depth,
+	multikey_simd_b<CharT, Isa>(strings, bucketsize[0], depth,
 			sorted, oracle);
 	if (not is_end(partval))
-		multikey_simd_b<CharT>(strings+bucketsize[0],
+		multikey_simd_b<CharT, Isa>(strings+bucketsize[0],
 				bucketsize[1], depth+sizeof(CharT),
 				sorted, oracle);
-	multikey_simd_b<CharT>(strings+bucketsize[0]+bucketsize[1],
+	multikey_simd_b<CharT, Isa>(strings+bucketsize[0]+bucketsize[1],
 			bucketsize[2], depth, sorted, oracle);
 }
 
-void multikey_simd_b_1(unsigned char** strings, size_t n)
+template <typename CharT, isa Isa = isa::sse2>
+static void multikey_simd_preallocated(unsigned char** strings, size_t n)
 {
 	if (n == 0) return;
 	unsigned char** sorted =
@@ -369,38 +377,19 @@ void multikey_simd_b_1(unsigned char** strings, size_t n)
 	uint8_t* const restrict oracle =
 		static_cast<uint8_t*>(_mm_malloc(n, 16));
 	if (!oracle) abort();
-	multikey_simd_b<unsigned char>(strings, n, 0, sorted, oracle);
+	multikey_simd_b<CharT, Isa>(strings, n, 0, sorted, oracle);
 	_mm_free(oracle);
 	free(sorted);
 }
+
+void multikey_simd_b_1(unsigned char** strings, size_t n)
+{ multikey_simd_preallocated<unsigned char>(strings, n); }
 
 void multikey_simd_b_2(unsigned char** strings, size_t n)
-{
-	if (n == 0) return;
-	unsigned char** sorted =
-		static_cast<unsigned char**>(malloc(n*sizeof(unsigned char*)));
-	if (!sorted) abort();
-	uint8_t* const restrict oracle =
-		static_cast<uint8_t*>(_mm_malloc(n, 16));
-	if (!oracle) abort();
-	multikey_simd_b<uint16_t>(strings, n, 0, sorted, oracle);
-	_mm_free(oracle);
-	free(sorted);
-}
+{ multikey_simd_preallocated<uint16_t>(strings, n); }
 
 void multikey_simd_b_4(unsigned char** strings, size_t n)
-{
-	if (n == 0) return;
-	unsigned char** sorted =
-		static_cast<unsigned char**>(malloc(n*sizeof(unsigned char*)));
-	if (!sorted) abort();
-	uint8_t* const restrict oracle =
-		static_cast<uint8_t*>(_mm_malloc(n, 16));
-	if (!oracle) abort();
-	multikey_simd_b<uint32_t>(strings, n, 0, sorted, oracle);
-	_mm_free(oracle);
-	free(sorted);
-}
+{ multikey_simd_preallocated<uint32_t>(strings, n); }
 
 ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_1,
 		"multikey_simd with 1byte alphabet + prealloc + prefetch")
@@ -409,7 +398,7 @@ ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_2,
 ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_4,
 		"multikey_simd with 4byte alphabet + prealloc + prefetch")
 
-template <typename CharT>
+template <typename CharT, isa Isa = isa::sse2>
 static void
 multikey_simd_parallel(unsigned char** strings, size_t N, size_t depth)
 {
@@ -424,24 +413,19 @@ multikey_simd_parallel(unsigned char** strings, size_t N, size_t depth)
 	if (!oracle) abort();
 	std::array<size_t, 3> bucketsize;
 	bucketsize.fill(0);
-	size_t i=N-N%32;
 	if (N > 0x100000) {
+		// Keep the second half aligned for the SSE2 oracle stores.
+		const size_t mid = (N - N % 32) / 2;
 #pragma omp parallel sections
 		{
 #pragma omp section
-		calculate_bucketsizes_sse<false>(strings, i/2, oracle,
-				partval, depth);
+			fill_buckets<Isa>(strings, mid, oracle, partval, depth);
 #pragma omp section
-		calculate_bucketsizes_sse<false>(strings+i/2, i/2, oracle+i/2,
-				partval, depth);
+			fill_buckets<Isa>(strings + mid, N - mid, oracle + mid, partval, depth);
 		}
 	} else
-		calculate_bucketsizes_sse<false>(strings, i, oracle, partval, depth);
-	for (; i < N; ++i)
-		oracle[i] = get_bucket(
-				get_char<CharT>(strings[i], depth),
-				partval);
-	for (i=0; i < N; ++i)
+		fill_buckets<Isa>(strings, N, oracle, partval, depth);
+	for (size_t i=0; i < N; ++i)
 		++bucketsize[oracle[i]];
 	assert(bucketsize[0] + bucketsize[1] + bucketsize[2] == N);
 	unsigned char** sorted =
@@ -460,13 +444,13 @@ multikey_simd_parallel(unsigned char** strings, size_t N, size_t depth)
 #pragma omp parallel sections
 	{
 #pragma omp section
-	multikey_simd_parallel<CharT>(strings, bucketsize[0], depth);
+		multikey_simd_parallel<CharT, Isa>(strings, bucketsize[0], depth);
 #pragma omp section
-	if (not is_end(partval))
-		multikey_simd_parallel<CharT>(strings+bucketsize[0],
+		if (not is_end(partval))
+			multikey_simd_parallel<CharT, Isa>(strings+bucketsize[0],
 				bucketsize[1], depth+sizeof(CharT));
 #pragma omp section
-	multikey_simd_parallel<CharT>(strings+bucketsize[0]+bucketsize[1],
+		multikey_simd_parallel<CharT, Isa>(strings+bucketsize[0]+bucketsize[1],
 			bucketsize[2], depth);
 	}
 }
@@ -486,5 +470,32 @@ ROUTINE_REGISTER_MULTICORE(multikey_simd_parallel2,
 		"parallel multikey_simd with 2byte alphabet")
 ROUTINE_REGISTER_MULTICORE(multikey_simd_parallel4,
 		"parallel multikey_simd with 4byte alphabet")
+
+#define REGISTER_MULTIKEY_SIMD(Isa, Description, Bytes, CharT)                          \
+	static void multikey_simd_##Isa##_##Bytes(unsigned char **strings, size_t n)      \
+	{ multikey_simd<CharT, isa::Isa>(strings, n, 0); }                                 \
+	ROUTINE_REGISTER_WHEN(multikey_simd_##Isa##_##Bytes,                               \
+		"multikey_simd with " #Bytes "byte alphabet (" Description ")",            \
+		0, simd_buckets::supported<isa::Isa>())                                  \
+	static void multikey_simd_b_##Isa##_##Bytes(unsigned char **strings, size_t n)    \
+	{ multikey_simd_preallocated<CharT, isa::Isa>(strings, n); }                       \
+	ROUTINE_REGISTER_WHEN(multikey_simd_b_##Isa##_##Bytes,                             \
+		"multikey_simd with " #Bytes "byte alphabet + prealloc + prefetch ("       \
+		Description ")",                                                        \
+		0, simd_buckets::supported<isa::Isa>())                                  \
+	static void multikey_simd_parallel_##Isa##_##Bytes(unsigned char **strings, size_t n) \
+	{ multikey_simd_parallel<CharT, isa::Isa>(strings, n, 0); }                         \
+	ROUTINE_REGISTER_WHEN(multikey_simd_parallel_##Isa##_##Bytes,                      \
+		"parallel multikey_simd with " #Bytes "byte alphabet (" Description ")",   \
+		1, simd_buckets::supported<isa::Isa>())
+
+REGISTER_MULTIKEY_SIMD(avx2, "AVX2", 1, unsigned char)
+REGISTER_MULTIKEY_SIMD(avx2, "AVX2", 2, uint16_t)
+REGISTER_MULTIKEY_SIMD(avx2, "AVX2", 4, uint32_t)
+REGISTER_MULTIKEY_SIMD(avx512, "AVX-512BW", 1, unsigned char)
+REGISTER_MULTIKEY_SIMD(avx512, "AVX-512BW", 2, uint16_t)
+REGISTER_MULTIKEY_SIMD(avx512, "AVX-512BW", 4, uint32_t)
+
+#undef REGISTER_MULTIKEY_SIMD
 
 #endif

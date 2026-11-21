@@ -5,7 +5,7 @@
 #include "vmainfo.h"
 #include "routines.h"
 #include "cpus_allowed.h"
-#include "util/debug.h"
+#include "util/check_result.h"
 #include "util/sdt.h"
 
 #include <cerrno>
@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <ctime>
 #include <string>
 #include <string_view>
@@ -485,9 +486,14 @@ write_json_stats(size_t n)
 }
 
 int
-run(const routine *r, unsigned char **strings, size_t n)
+run(const routine *r, const unsigned char *text, size_t text_len,
+    unsigned char **strings, size_t n)
 {
 	int ret = 0;
+	// Record the input for --check before anything is measured.
+	std::optional<result_checker> checker;
+	if (opts.check_result)
+		checker.emplace(text, text_len, strings, n);
 	const auto tracker = find_allocation_tracker();
 	std::puts("Timing ...");
 	if (opts.perf_control_fd >= 0)
@@ -508,12 +514,14 @@ run(const routine *r, unsigned char **strings, size_t n)
 		ret = 1;
 	if (tracker && tracker.dump(opts.alloc_stats_filename.c_str()) != 0)
 		ret = 1;
-	if (opts.check_result) {
-		const int check_status = check_result(strings, n);
-		if (check_status == 0)
+	if (checker) {
+		const check_report report = checker->check(strings, n);
+		if (report.ok()) {
 			std::fprintf(stderr, "Check: GOOD\n");
-		else
-			ret = check_status;
+		} else {
+			print_check_report(stderr, report, strings);
+			ret = 1;
+		}
 	}
 	if (opts.write)
 		write_result(strings, n);
@@ -657,8 +665,10 @@ usage(void)
 	     "Usage: ./sortstring [options] <algorithm> <filename>\n"
 	     "\n"
 	     "Options:\n"
-	     "   --check          : Tries to check output for validity. Might not catch\n"
-	     "                      all errors. Prints a warning when errors found.\n"
+	     "   --check          : Check that the output is sorted and is a permutation\n"
+	     "                      of the input. Prints a warning for each kind of error\n"
+	     "                      and exits with status 1 if errors are found. Uses one\n"
+	     "                      bit of memory per input byte.\n"
 	     "   --perf-ctrl-fd=FD[,ACK_FD]\n"
 	     "                      Enable perf before sorting and disable it after sorting.\n"
 	     "                      Wait for acknowledgements if ACK_FD is supplied.\n"
@@ -844,7 +854,7 @@ int main(int argc, char **argv)
 		create_strings(text, text_len, &strings, &strings_len);
 	}
 	input_information(text, text_len, strings, strings_len);
-	ret = run(opts.r, strings, strings_len);
+	ret = run(opts.r, text, text_len, strings, strings_len);
 	free_text(text, text_len);
 	free_pointers(strings, strings_len);
 	if (log_file) {

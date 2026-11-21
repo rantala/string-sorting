@@ -78,6 +78,7 @@ set(INTERNAL_SRCS
 	src/mergesort_lcp.cpp
 	src/routines.cpp
 	src/util/timing.cpp
+	src/util/check_result.cpp
 	src/util/cpus_allowed.cpp
 	src/util/simd_buckets.cpp
 	src/util/vmainfo.cpp)

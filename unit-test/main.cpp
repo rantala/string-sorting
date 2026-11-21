@@ -7,6 +7,7 @@ static int cmp(int a, int b);
 #include "../src/vector_malloc.h"
 #include "../src/losertree.h"
 #include "../src/routines.h"
+#include "../src/util/check_result.h"
 #include "../src/util/insertion_sort.h"
 #include <algorithm>
 #include <iostream>
@@ -218,6 +219,56 @@ test_insertion_sort()
 		std::array<unsigned char*, 4> input{first, lower, second, prefix};
 		insertion_sort(input.data(), input.size(), 1);
 		assert((input == std::array<unsigned char*, 4>{prefix, lower, first, second}));
+	}
+}
+
+static void
+test_result_checker()
+{
+	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
+
+	// The strings "b", "a", "a", "a" and "" packed into one text.
+	static unsigned char text[] = "b\0a\0a\0a\0";
+	unsigned char *b = text, *a1 = text+2, *a2 = text+4, *a3 = text+6,
+	              *empty = text+8;
+	std::vector<unsigned char *> input = {b, a1, a2, a3, empty};
+	auto check = [&](std::vector<unsigned char *> output) {
+		result_checker checker(text, sizeof(text), input.data(), input.size());
+		return checker.check(output.data(), output.size());
+	};
+
+	// Equal strings may come in any order.
+	assert(check({empty, a3, a1, a2, b}).ok());
+	{
+		// a3 is lost and a1 duplicated, away from the first a1.
+		const auto r = check({empty, a1, a2, a1, b});
+		assert(r.unexpected == 1 && r.first_unexpected == 3);
+		assert(!r.outside && !r.misordered);
+	}
+	{
+		static unsigned char other[] = "zzz";
+		const auto r = check({empty, a1, a2, a3, other});
+		assert(r.outside == 1 && r.first_outside == 4);
+		assert(!r.unexpected && !r.misordered);
+	}
+	{
+		// text+1 is inside the text, but starts no input string.
+		const auto r = check({text+1, a1, a2, a3, b});
+		assert(r.unexpected == 1 && r.first_unexpected == 0);
+		assert(!r.outside && !r.misordered);
+	}
+	{
+		const auto r = check({empty, a1, b, a2, a3});
+		assert(r.misordered == 1 && r.first_misordered == 2);
+		assert(!r.outside && !r.unexpected);
+	}
+	{
+		result_checker checker(text, sizeof(text), nullptr, 0);
+		assert(checker.check(nullptr, 0).ok());
+	}
+	{
+		result_checker checker(text, sizeof(text), &b, 1);
+		assert(checker.check(&b, 1).ok());
 	}
 }
 
@@ -553,6 +604,7 @@ int main(int argc, char **argv)
 	test_basics<vector_realloc_shrink_clear<uint64_t> >();
 
 	test_insertion_sort();
+	test_result_checker();
 
 	test_routines();
 	test_wide_simd_routines();

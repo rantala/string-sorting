@@ -79,6 +79,7 @@ set(INTERNAL_SRCS
 	src/routines.cpp
 	src/util/timing.cpp
 	src/util/cpus_allowed.cpp
+	src/util/simd_buckets.cpp
 	src/util/vmainfo.cpp)
 
 set(EXTERNAL_SRCS
@@ -100,6 +101,15 @@ set(EXTERNAL_SRCS
 
 set_source_files_properties(external/adaptive.c  PROPERTIES COMPILE_FLAGS -Wno-sign-compare)
 set_source_files_properties(external/quicksort.c PROPERTIES COMPILE_FLAGS -Wno-sign-compare)
+
+# Compile this source for baseline x86. The per-function target attributes
+# explicitly select AVX2 code generation for the AVX2 kernels and
+# AVX-512BW for the AVX-512 kernels, independent of the project's -march.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+	set_source_files_properties(src/util/simd_buckets.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
+	set_source_files_properties(src/util/simd_buckets.cpp PROPERTIES COMPILE_OPTIONS -march=i686)
+endif()
 
 add_library(sortstring_internal          OBJECT ${INTERNAL_SRCS})
 add_library(sortstring_internal_unittest OBJECT ${INTERNAL_SRCS})

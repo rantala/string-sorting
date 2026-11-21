@@ -8,8 +8,10 @@ static int cmp(int a, int b);
 #include "../src/losertree.h"
 #include "../src/routines.h"
 #include "../src/util/insertion_sort.h"
+#include <algorithm>
 #include <iostream>
 #include <array>
+#include <string_view>
 #include <vector>
 #include <utility>
 
@@ -269,6 +271,41 @@ test_routines()
 	}
 }
 
+static void
+test_wide_simd_routines()
+{
+	// A group large enough to enter the multipivot classifier, including
+	// unequal prefixes, terminators, and keys on either side of the sign bit.
+	std::vector<std::array<unsigned char, 12>> data(16387);
+	for (size_t i = 0; i < data.size(); ++i) {
+		constexpr unsigned char prefix[] = {0xff, 0x80, 0x7f, 0x01};
+		const bool shared_prefix = i < 16000;
+		const size_t length = shared_prefix ? 4 + i % 7 : i % 11;
+		for (size_t j = 0; j < length; ++j)
+			data[i][j] = shared_prefix && j < sizeof(prefix)
+			             ? prefix[j] : 1 + (i * 83 + i / 7 + j * 127) % 255;
+	}
+
+	const auto [routines, count] = routine_get_all();
+	for (size_t n : {size_t{31}, size_t{32}, size_t{33}, size_t{63}, size_t{64}, size_t{65}, data.size()}) {
+		std::vector<unsigned char *> input;
+		for (size_t i = data.size() - n; i < data.size(); ++i)
+			input.push_back(data[i].data());
+		auto expected = input;
+		std::sort(expected.begin(), expected.end(), [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
+
+		for (unsigned i = 0; i < count; ++i) {
+			const std::string_view name = routines[i]->name;
+			if (name.find("_avx2_") == name.npos && name.find("_avx512_") == name.npos)
+				continue;
+			auto actual = input;
+			routines[i]->f(actual.data(), n);
+			assert(std::equal(actual.begin(), actual.end(), expected.begin(),
+			                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
+		}
+	}
+}
+
 struct OK { ~OK() { std::cerr << "*** All OK ***\n"; } };
 
 int main()
@@ -298,4 +335,5 @@ int main()
 	test_insertion_sort();
 
 	test_routines();
+	test_wide_simd_routines();
 }

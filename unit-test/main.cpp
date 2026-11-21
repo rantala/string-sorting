@@ -306,6 +306,38 @@ test_wide_simd_routines()
 	}
 }
 
+static void
+test_msd_ce_large_inputs()
+{
+	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
+
+	// Large enough for the 16-bit passes of the msd_CE variants. Descending
+	// input used to pass the sortedness check of msd_CE7 and msd_CE8.
+	constexpr size_t N = 70000;
+	std::vector<std::array<char, 24>> data(N);
+	for (size_t i = 0; i < N; ++i)
+		snprintf(data[i].data(), data[i].size(), "%06zu", N - i);
+
+	std::vector<unsigned char *> descending;
+	for (auto &s : data)
+		descending.push_back((unsigned char *)s.data());
+	std::vector<unsigned char *> ascending(descending.rbegin(), descending.rend());
+
+	const auto [routines, count] = routine_get_all();
+	for (const auto *input : {&descending, &ascending}) {
+		for (unsigned i = 0; i < count; ++i) {
+			if (std::string_view(routines[i]->name).rfind("msd_CE", 0) != 0)
+				continue;
+			std::cerr << __PRETTY_FUNCTION__
+				<< " [" << routines[i]->name << ']' << std::endl;
+			auto actual = *input;
+			routines[i]->f(actual.data(), actual.size());
+			assert(std::equal(actual.begin(), actual.end(), ascending.begin(),
+			                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
+		}
+	}
+}
+
 struct OK { ~OK() { std::cerr << "*** All OK ***\n"; } };
 
 int main()
@@ -336,4 +368,5 @@ int main()
 
 	test_routines();
 	test_wide_simd_routines();
+	test_msd_ce_large_inputs();
 }

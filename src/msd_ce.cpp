@@ -452,7 +452,7 @@ msd_CE7_(unsigned char** strings, size_t n, size_t depth,
 		for (i=1; i < n; ++i) {
 			uint16_t ch = oracle[i];
 			++bucketsize[ch];
-			if (ch > prev_ch) {
+			if (ch < prev_ch) {
 				is_sorted = 0;
 				++i;
 				break;
@@ -533,7 +533,7 @@ msd_CE8_(unsigned char** strings, size_t n, size_t depth,
 			__builtin_prefetch(&oracle[i+1]);
 			uint16_t ch = oracle[i];
 			++bucketsize[ch];
-			if (ch > prev_ch) {
+			if (ch < prev_ch) {
 				is_sorted = 0;
 				++i;
 				break;

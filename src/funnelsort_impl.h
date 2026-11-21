@@ -642,6 +642,12 @@ funnelsort(unsigned char** strings, size_t n, unsigned char** restrict tmp)
 		insertion_sort(strings, n, 0);
 		return;
 	}
+	if (n < K) {
+		/* Too few strings for K non-empty streams: the root merge
+		 * expects every stream to hold at least one string. */
+		funnelsort<(K>16?K/4:K/2),BufferLayout>(strings, n, tmp);
+		return;
+	}
 	size_t splitter = n/K;
 	std::array<Stream, K> streams;
 	streams[0].stream = strings;

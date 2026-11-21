@@ -145,7 +145,7 @@ void RDFK(LPPSTR* GrpKP, LPPSTR a, UINT n, LPPSTR ta,
 	for (i=0, tc=ta; i<n; i++, tc++) {
 		*GrpKP[ta[i][d]]=*tc; GrpKP[ta[i][d]]++;
 	}
-	for (ak=a, i=AL; i<AH; i++) {
+	for (ak=a, i=AL; i<=AH; i++) {
 		if (splittable(i)) push(ak, 0, count[i], d+1);
 		else if (count[i]>1 && i>0) insertion_sort(ak, count[i], d);
 		ak+=count[i]; count[i]=0;
@@ -167,7 +167,7 @@ void cradix_rantala(LPPSTR a, UINT n)
 	/* memory for key buffers */
 	tk = (LPBYTE)malloc(n * sizeof(unsigned char) * BS);
 	tj=tk;
-	push(a, tk, n, 0); for (i=AL; i<AH; i++) count[i]=0;
+	push(a, tk, n, 0); for (i=AL; i<=AH; i++) count[i]=0;
 	while (!stackempty()) {
 		pop(a, tk, n, stage);
 		if (tk) {
@@ -212,7 +212,7 @@ void cradix_rantala(LPPSTR a, UINT n)
 				kb+=kbsd;
 			}
 			/* down 1 level */
-			for (ak=a, ax=tk, i=AL; i<AH; i++) {
+			for (ak=a, ax=tk, i=AL; i<=AH; i++) {
 				if (splittable(i))
 				{ push(ak, ax, count[i], stage+1); }
 				else if (count[i]>1 && i>0)

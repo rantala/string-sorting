@@ -49,6 +49,7 @@
  * msd_CE9 (LLM generated):
  *   - Caches 8 bytes of each string next to its pointer, so the strings are
  *     read once per 8 characters instead of once per level.
+ *   - Alternates input and scratch buffers between radix passes.
  *   - Skips shared prefixes, and rank sorts subinputs under 64 strings.
  *   - Uses 24 bytes of temporary memory per string (CE8: 10).
  */
@@ -595,7 +596,7 @@ ROUTINE_REGISTER_SINGLECORE(msd_CE8,
 enum {
 	CE9_LEAF         = 64,     /* subinputs smaller than this are rank sorted */
 	CE9_WIDE         = 0x1000, /* use 16-bit digits from this size up */
-	CE9_EARLY_REFILL = 0x20000, /* refill half used caches below this size */
+	CE9_EARLY_REFILL = 0x2000, /* refill half used caches below this size */
 	CE9_PREFETCH     = 64,     /* strings to prefetch ahead */
 };
 
@@ -626,8 +627,8 @@ ce9_load_key(const unsigned char *p)
 }
 
 /* Stable sort of n < CE9_LEAF keys without data-dependent branches: key i
- * goes to position #{keys < key[i]} + #{j < i : key[j] == key[i]}. Both
- * counting loops vectorize. */
+ * is preceded by earlier keys <= it and later keys < it. Both counting
+ * loops vectorize. */
 static inline void
 ce9_rank_sort(const uint64_t* restrict key, unsigned char* const* restrict ptr,
 		size_t n, uint64_t* restrict out_key, unsigned char** restrict out)
@@ -635,8 +636,8 @@ ce9_rank_sort(const uint64_t* restrict key, unsigned char* const* restrict ptr,
 	for (size_t i=0; i < n; ++i) {
 		const uint64_t k = key[i];
 		uint32_t rank = 0;
-		for (size_t j=0; j < n; ++j) rank += key[j] < k;
-		for (size_t j=0; j < i; ++j) rank += key[j] == k;
+		for (size_t j=0; j < i; ++j) rank += key[j] <= k;
+		for (size_t j=i+1; j < n; ++j) rank += key[j] < k;
 		out_key[rank] = k;
 		out[rank] = ptr[i];
 	}
@@ -682,24 +683,22 @@ ce9_leaf_fresh(unsigned char** strings, size_t n, size_t depth)
 	}
 }
 
-/* Sorts n < CE9_LEAF strings whose cached keys have `used` bytes consumed. */
+/* Sorts 1 < n < CE9_LEAF strings with `used` bytes consumed from live keys. */
 static void
-ce9_leaf(unsigned char** strings, const uint64_t* keys, size_t n,
-		size_t depth, unsigned used)
+ce9_leaf(unsigned char** strings, const uint64_t* keys, unsigned char** output,
+		size_t n, size_t depth, unsigned used)
 {
-	if (n <= 1) return;
-	if (used == 8) {
-		ce9_leaf_fresh(strings, n, depth);
-		return;
-	}
 	const unsigned shift = 8*used;
 	uint64_t key[CE9_LEAF], sorted_key[CE9_LEAF];
 	unsigned char* ptr[CE9_LEAF];
 	for (size_t i=0; i < n; ++i)
 		key[i] = keys[i] << shift;
-	memcpy(ptr, strings, n*sizeof(unsigned char*));
-	ce9_rank_sort(key, ptr, n, sorted_key, strings);
-	ce9_refine_runs(strings, sorted_key, n, depth+8-used, shift);
+	if (strings == output) {
+		memcpy(ptr, strings, n*sizeof(*strings));
+		strings = ptr;
+	}
+	ce9_rank_sort(key, strings, n, sorted_key, output);
+	ce9_refine_runs(output, sorted_key, n, depth+8-used, shift);
 }
 
 /* Loads the keys at depth, prefetching ahead. Returns the number of leading
@@ -725,136 +724,153 @@ ce9_refill(unsigned char** strings, uint64_t* keys, size_t n, size_t depth)
 	return diff ? __builtin_clzll(diff) >> 3 : 8;
 }
 
-/* Called after a pass of `width` bytes consumed the last cached byte. Loads
- * the next keys for every string that has not ended while the whole
- * subinput can be prefetched, instead of later in each small bucket. */
+/* Refill across all buckets after a pass consumed the last cached byte.
+ * A zero in that byte means the string has already ended. */
 static void
-ce9_refill_next(unsigned char** strings, uint64_t* keys, size_t n,
-		size_t depth, unsigned shift, unsigned width)
+ce9_refill_next(unsigned char** strings, uint64_t* keys, size_t n, size_t depth)
 {
-	const unsigned digit_shift = 64 - 8*width;
-	for (size_t i=0; i < n; ++i) {
-		if (i+CE9_PREFETCH < n)
-			__builtin_prefetch(strings[i+CE9_PREFETCH]+depth);
-		const uint64_t digit = (keys[i] << shift) >> digit_shift;
-		const bool ended = width == 1 ? digit == 0
-			: (digit >> 8) == 0 || (digit & 0xFF) == 0;
-		if (!ended)
+	size_t i = 0;
+	for (; i+CE9_PREFETCH < n; ++i) {
+		__builtin_prefetch(strings[i+CE9_PREFETCH]+depth);
+		if (keys[i] & 0xFF)
+			keys[i] = ce9_load_key(strings[i]+depth);
+	}
+	for (; i < n; ++i) {
+		if (keys[i] & 0xFF)
 			keys[i] = ce9_load_key(strings[i]+depth);
 	}
 }
 
 /* The strings share their first `depth` bytes. keys[i] caches the 8 bytes
  * of strings[i] starting at depth-used, so `used` bytes of it have already
- * been consumed; used == 8 means the cache is empty. */
+ * been consumed; used == 8 means the cache is empty. Passes alternate
+ * between the two buffers, with finished strings returned to the original
+ * array. */
 static void
 msd_CE9_(unsigned char** strings, uint64_t* keys, size_t n, size_t depth,
-		unsigned used, unsigned char** tmp_strings, uint64_t* tmp_keys)
+		unsigned used, unsigned char** next_strings, uint64_t* next_keys,
+		bool in_scratch)
 {
+	unsigned char** output = in_scratch ? next_strings : strings;
 	for (;;) {
 		if (n < CE9_LEAF) {
-			ce9_leaf(strings, keys, n, depth, used);
+			if (n == 1) {
+				if (in_scratch) *output = *strings;
+			} else {
+				ce9_leaf(strings, keys, output, n, depth, used);
+			}
 			return;
 		}
 		const unsigned width = n >= CE9_WIDE ? 2 : 1;
-		/* Once the subinput is likely cache resident, refill a half used
-		 * cache while there are still enough strings to prefetch. */
-		if (used >= 4 && used < 8 && n < CE9_EARLY_REFILL) {
-			ce9_refill(strings, keys, n, depth);
-			used = 0;
-		}
-		if (8-used < width) {
+		/* Keep using cached bytes in large buckets to defer random
+		 * reads until further partitioning has improved locality. */
+		if (8-used < width || (used >= 4 && n < CE9_EARLY_REFILL)) {
 			const unsigned common = ce9_refill(strings, keys, n, depth);
-			if (common == 8 && (keys[0] & 0xFF) == 0)
+			if (common == 8 && (keys[0] & 0xFF) == 0) {
+				if (in_scratch) memcpy(output, strings, n*sizeof(*strings));
 				return; /* all strings are equal */
+			}
 			depth += common;
 			used = common;
-			continue;
+			if (8-used < width)
+				continue;
 		}
 		const unsigned shift = 8*used;
 		if (width == 1) {
 			uint16_t bucketsize[256] = {0};
-			for (size_t i=0; i < n; ++i)
-				++bucketsize[(keys[i] << shift) >> 56];
-			const unsigned first = (keys[0] << shift) >> 56;
-			if (bucketsize[first] == n) {
-				if (first == 0) return;
+			unsigned lo = 0xFF, hi = 0;
+			for (size_t i=0; i < n; ++i) {
+				const unsigned digit = (keys[i] << shift) >> 56;
+				++bucketsize[digit];
+				lo &= digit;
+				hi |= digit;
+			}
+			if (lo == hi) {
+				if (lo == 0) {
+					if (in_scratch) memcpy(output, strings, n*sizeof(*strings));
+					return;
+				}
 				depth += 1;
 				used += 1;
 				continue;
 			}
 			uint16_t bucketindex[256];
-			bucketindex[0] = 0;
-			for (unsigned i=1; i < 256; ++i)
+			bucketindex[lo] = 0;
+			for (unsigned i=lo+1; i <= hi; ++i)
 				bucketindex[i] = bucketindex[i-1]+bucketsize[i-1];
 			for (size_t i=0; i < n; ++i) {
 				const uint16_t pos =
 					bucketindex[(keys[i] << shift) >> 56]++;
-				tmp_strings[pos] = strings[i];
-				tmp_keys[pos] = keys[i];
+				next_strings[pos] = strings[i];
+				next_keys[pos] = keys[i];
 			}
-			memcpy(strings, tmp_strings, n*sizeof(unsigned char*));
-			memcpy(keys, tmp_keys, n*sizeof(uint64_t));
 			unsigned child_used = used+1;
 			if (child_used == 8) {
-				ce9_refill_next(strings, keys, n, depth+1, shift, 1);
+				ce9_refill_next(next_strings, next_keys, n, depth+1);
 				child_used = 0;
 			}
 			size_t bsum = bucketsize[0];
-			for (unsigned i=1; i < 256; ++i) {
+			if (!in_scratch && bsum) memcpy(output, next_strings, bsum*sizeof(*strings));
+			for (unsigned i=lo ? lo : 1; i <= hi; ++i) {
 				if (bucketsize[i] == 0) continue;
-				msd_CE9_(strings+bsum, keys+bsum, bucketsize[i],
-					depth+1, child_used, tmp_strings, tmp_keys);
+				msd_CE9_(next_strings+bsum, next_keys+bsum, bucketsize[i],
+					depth+1, child_used, strings+bsum, keys+bsum, !in_scratch);
 				bsum += bucketsize[i];
 			}
 			return;
 		}
-		/* Track the digit range, so that only the touched part of the
-		 * table is scanned and cleared. */
+		/* Bitwise AND and OR bound the digit range without comparisons.
+		 * Scan and clear the table only within those bounds. */
 		static size_t bucketsize[0x10000];
 		unsigned lo = 0xFFFF, hi = 0;
 		for (size_t i=0; i < n; ++i) {
 			const unsigned digit = (keys[i] << shift) >> 48;
 			++bucketsize[digit];
-			lo = digit < lo ? digit : lo;
-			hi = digit > hi ? digit : hi;
+			lo &= digit;
+			hi |= digit;
 		}
 		if (lo == hi) {
 			bucketsize[lo] = 0;
-			if ((lo >> 8) == 0 || (lo & 0xFF) == 0) return;
+			if ((lo & 0xFF) == 0) {
+				if (in_scratch) memcpy(output, strings, n*sizeof(*strings));
+				return;
+			}
 			depth += 2;
 			used += 2;
 			continue;
 		}
-		struct bucket { unsigned digit; size_t start, size; };
-		bucket* buckets = (bucket*) malloc((hi-lo+1)*sizeof(bucket));
+		struct bucket { unsigned digit; size_t size; };
+		const size_t range = hi-lo+1;
+		bucket* buckets = (bucket*) malloc((n < range ? n : range)*sizeof(bucket));
 		if (!buckets) abort();
 		size_t nbuckets = 0, bsum = 0;
 		for (unsigned digit=lo; digit <= hi; ++digit) {
 			const size_t size = bucketsize[digit];
 			if (size == 0) continue;
-			buckets[nbuckets++] = {digit, bsum, size};
+			buckets[nbuckets++] = {digit, size};
 			bucketsize[digit] = bsum;
 			bsum += size;
 		}
 		for (size_t i=0; i < n; ++i) {
 			const size_t pos = bucketsize[(keys[i] << shift) >> 48]++;
-			tmp_strings[pos] = strings[i];
-			tmp_keys[pos] = keys[i];
+			next_strings[pos] = strings[i];
+			next_keys[pos] = keys[i];
 		}
 		memset(&bucketsize[lo], 0, (hi-lo+1)*sizeof(size_t));
-		memcpy(strings, tmp_strings, n*sizeof(unsigned char*));
-		memcpy(keys, tmp_keys, n*sizeof(uint64_t));
 		unsigned child_used = used+2;
 		if (child_used == 8) {
-			ce9_refill_next(strings, keys, n, depth+2, shift, 2);
+			ce9_refill_next(next_strings, next_keys, n, depth+2);
 			child_used = 0;
 		}
+		bsum = 0;
 		for (size_t b=0; b < nbuckets; ++b) {
 			const bucket& B = buckets[b];
-			if ((B.digit >> 8) && (B.digit & 0xFF))
-				msd_CE9_(strings+B.start, keys+B.start, B.size,
-					depth+2, child_used, tmp_strings, tmp_keys);
+			if (B.digit & 0xFF)
+				msd_CE9_(next_strings+bsum, next_keys+bsum, B.size,
+					depth+2, child_used, strings+bsum, keys+bsum, !in_scratch);
+			else if (!in_scratch)
+				memcpy(output+bsum, next_strings+bsum, B.size*sizeof(*strings));
+			bsum += B.size;
 		}
 		free(buckets);
 		return;
@@ -862,7 +878,10 @@ msd_CE9_(unsigned char** strings, uint64_t* keys, size_t n, size_t depth,
 }
 void msd_CE9(unsigned char** strings, size_t n)
 {
-	if (n == 0) return;
+	if (n < CE9_LEAF) {
+		ce9_leaf_fresh(strings, n, 0);
+		return;
+	}
 	uint64_t* keys = (uint64_t*) malloc(n*sizeof(uint64_t));
 	if (!keys) abort();
 	unsigned char** tmp_strings = (unsigned char**)
@@ -870,7 +889,7 @@ void msd_CE9(unsigned char** strings, size_t n)
 	if (!tmp_strings) abort();
 	uint64_t* tmp_keys = (uint64_t*) malloc(n*sizeof(uint64_t));
 	if (!tmp_keys) abort();
-	msd_CE9_(strings, keys, n, 0, 8, tmp_strings, tmp_keys);
+	msd_CE9_(strings, keys, n, 0, 8, tmp_strings, tmp_keys, false);
 	free(keys);
 	free(tmp_strings);
 	free(tmp_keys);

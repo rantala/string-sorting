@@ -58,7 +58,7 @@ calculate_bucketsizes_sse(
 		FlipBit);
 	for (size_t i=0; i < n; i += 16) {
 		unsigned char data00[16] __attribute__ ((aligned (16)));
-		if (Prefetch)
+		if (Prefetch && n - i > 16)
 			for (unsigned j=0; j < 16; ++j)
 				__builtin_prefetch(&strings[i+j+16][depth]);
 		for (unsigned j=0; j < 16; ++j)
@@ -104,7 +104,7 @@ calculate_bucketsizes_sse(
 		_mm_load_si128(reinterpret_cast<const __m128i*>(_Pivot)),
 		FlipBit);
 	for (size_t i=0; i < n; i += 16) {
-		if (Prefetch)
+		if (Prefetch && n - i > 16)
 			for (unsigned j=0; j < 16; ++j)
 				__builtin_prefetch(&strings[i+j+16][depth]);
 		const CharT data00[] __attribute__ ((aligned (16)))
@@ -181,7 +181,7 @@ calculate_bucketsizes_sse(
 		_mm_load_si128(reinterpret_cast<const __m128i*>(_Pivot)),
 		FlipBit);
 	for (size_t i=0; i < n; i += 16) {
-		if (Prefetch)
+		if (Prefetch && n - i > 16)
 			for (unsigned j=0; j < 16; ++j)
 				__builtin_prefetch(&strings[i+j+16][depth]);
 		const CharT data00[] __attribute__ ((aligned (16)))
@@ -257,7 +257,8 @@ static void
 multikey_simd(unsigned char** strings, size_t N, size_t depth)
 {
 	if (N < 32) {
-		insertion_sort(strings, N, depth);
+		if (N > 1)
+			insertion_sort(strings, N, depth);
 		return;
 	}
 	CharT partval = pseudo_median<CharT>(strings, N, depth);
@@ -322,7 +323,8 @@ multikey_simd_b(unsigned char** strings, size_t N, size_t depth,
 		unsigned char** restrict sorted, uint8_t* restrict oracle)
 {
 	if (N < 32) {
-		insertion_sort(strings, N, depth);
+		if (N > 1)
+			insertion_sort(strings, N, depth);
 		return;
 	}
 	CharT partval = pseudo_median<CharT>(strings, N, depth);
@@ -412,7 +414,8 @@ static void
 multikey_simd_parallel(unsigned char** strings, size_t N, size_t depth)
 {
 	if (N < 32) {
-		insertion_sort(strings, N, depth);
+		if (N > 1)
+			insertion_sort(strings, N, depth);
 		return;
 	}
 	CharT partval = pseudo_median<CharT>(strings, N, depth);

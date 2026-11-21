@@ -37,6 +37,7 @@
 #include "util/insertion_sort.h"
 #include "util/get_char.h"
 #include "util/median.h"
+#include "util/simd_buckets.h"
 #include <inttypes.h>
 #include <cassert>
 #include <cstring>
@@ -347,7 +348,9 @@ pivoting_done:
 
 extern "C" void mkqsort(unsigned char**, int, int);
 
-template <typename CharT, unsigned Pivots>
+using simd_buckets::isa;
+
+template <typename CharT, unsigned Pivots, isa Isa = isa::sse2>
 static void
 multikey_multipivot(unsigned char** strings, size_t n, size_t depth)
 {
@@ -386,7 +389,10 @@ multikey_multipivot(unsigned char** strings, size_t n, size_t depth)
 	}
 	uint8_t* restrict oracle = static_cast<uint8_t*>(_mm_malloc(n, 16));
 	if (!oracle) abort();
-	fill_oracle<Pivots>(strings, n, oracle, pivots, depth);
+	if constexpr (Isa == isa::sse2)
+		fill_oracle<Pivots>(strings, n, oracle, pivots, depth);
+	else
+		simd_buckets::fill<Isa>(strings, n, oracle, pivots, depth);
 	std::array<size_t, total_buckets(Pivots)> bucketsize;
 	bucketsize.fill(0);
 	uint8_t prev = oracle[0];
@@ -419,28 +425,28 @@ multikey_multipivot(unsigned char** strings, size_t n, size_t depth)
 	_mm_free(oracle);
 	size_t b=0;
 	size_t bsum = bucketsize[0];
-	if (bsum) multikey_multipivot<CharT, Pivots>(strings, bsum, depth);
+	if (bsum) multikey_multipivot<CharT, Pivots, Isa>(strings, bsum, depth);
 	for (unsigned i=0; i < Pivots-1; ++i) {
 		b = bucketsize[middle_bucket(i)];
 		if (b and not is_end(pivots[i])) {
-			multikey_multipivot<CharT, Pivots>(strings+bsum, b,
+			multikey_multipivot<CharT, Pivots, Isa>(strings+bsum, b,
 					depth+sizeof(CharT));
 		}
 		bsum += b;
 		if ((b = bucketsize[right_bucket(i)])) {
-			multikey_multipivot<CharT, Pivots>(strings+bsum, b,
+			multikey_multipivot<CharT, Pivots, Isa>(strings+bsum, b,
 				depth+lcp(pivots[i], pivots[i+1]));
 		}
 		bsum += b;
 	}
 	if ((b = bucketsize[middle_bucket(Pivots-1)])) {
 		if (not is_end(pivots[Pivots-1]))
-			multikey_multipivot<CharT, Pivots>(strings+bsum,
+			multikey_multipivot<CharT, Pivots, Isa>(strings+bsum,
 				b, depth+sizeof(CharT));
 		bsum += b;
 	}
 	if ((b = bucketsize[right_bucket(Pivots-1)])) {
-		multikey_multipivot<CharT, Pivots>(strings+bsum, b, depth);
+		multikey_multipivot<CharT, Pivots, Isa>(strings+bsum, b, depth);
 	}
 }
 
@@ -459,5 +465,22 @@ ROUTINE_REGISTER_SINGLECORE(multikey_multipivot_brute_simd2,
 		"multikey_multipivot_brute_simd with 2byte alphabet")
 ROUTINE_REGISTER_SINGLECORE(multikey_multipivot_brute_simd4,
 		"multikey_multipivot_brute_simd with 4byte alphabet")
+
+#define REGISTER_MULTIKEY_MULTIPIVOT(Isa, Description, Bytes, CharT, Pivots)             \
+	static void multikey_multipivot_brute_##Isa##_##Bytes(unsigned char **strings, size_t n) \
+	{ multikey_multipivot<CharT, Pivots, isa::Isa>(strings, n, 0); }                     \
+	ROUTINE_REGISTER_WHEN(multikey_multipivot_brute_##Isa##_##Bytes,                     \
+		"multikey_multipivot_brute_simd with " #Bytes "byte alphabet ("              \
+		Description ")",                                                          \
+		0, simd_buckets::supported<isa::Isa>())
+
+REGISTER_MULTIKEY_MULTIPIVOT(avx2, "AVX2", 1, unsigned char, 16)
+REGISTER_MULTIKEY_MULTIPIVOT(avx2, "AVX2", 2, uint16_t, 32)
+REGISTER_MULTIKEY_MULTIPIVOT(avx2, "AVX2", 4, uint32_t, 32)
+REGISTER_MULTIKEY_MULTIPIVOT(avx512, "AVX-512BW", 1, unsigned char, 16)
+REGISTER_MULTIKEY_MULTIPIVOT(avx512, "AVX-512BW", 2, uint16_t, 32)
+REGISTER_MULTIKEY_MULTIPIVOT(avx512, "AVX-512BW", 4, uint32_t, 32)
+
+#undef REGISTER_MULTIKEY_MULTIPIVOT
 
 #endif

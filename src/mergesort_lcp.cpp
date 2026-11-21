@@ -223,8 +223,11 @@ mergesort_lcp_2way(unsigned char** restrict strings_input,
 					lcp_input+split0);
 			mr = SortedInPlace;
 		} else {
-			assert(0);
-			abort();
+			std::copy(strings_output, strings_output+split0,
+					strings_input);
+			std::copy(lcp_output, lcp_output+split0,
+					lcp_input);
+			ml = SortedInPlace;
 		}
 	}
 	if (ml == SortedInPlace) {
@@ -298,8 +301,11 @@ mergesort_lcp_2way_parallel(
 					lcp_input+split0);
 			mr = SortedInPlace;
 		} else {
-			assert(0);
-			abort();
+			std::copy(strings_output, strings_output+split0,
+					strings_input);
+			std::copy(lcp_output, lcp_output+split0,
+					lcp_input);
+			ml = SortedInPlace;
 		}
 	}
 	if (ml == SortedInPlace) {
@@ -1725,8 +1731,11 @@ mergesort_lcp_2way_unstable(unsigned char** restrict strings_input,
 					lcp_input+split0);
 			mr = SortedInPlace;
 		} else {
-			assert(0);
-			abort();
+			std::copy(strings_output, strings_output+split0,
+					strings_input);
+			std::copy(lcp_output, lcp_output+split0,
+					lcp_input);
+			ml = SortedInPlace;
 		}
 	}
 	if (ml == SortedInPlace) {
@@ -1802,8 +1811,11 @@ mergesort_lcp_2way_unstable_parallel(unsigned char** restrict strings_input,
 					lcp_input+split0);
 			mr = SortedInPlace;
 		} else {
-			assert(0);
-			abort();
+			std::copy(strings_output, strings_output+split0,
+					strings_input);
+			std::copy(lcp_output, lcp_output+split0,
+					lcp_input);
+			ml = SortedInPlace;
 		}
 	}
 	if (ml == SortedInPlace) {

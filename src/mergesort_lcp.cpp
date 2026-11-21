@@ -427,11 +427,19 @@ merge_lcp_3way(unsigned char** from0, lcp_t* lcp_input0, size_t n0,
 			lcp1 = lcp01;                                          \
 			lcp2 = lcp02;                                          \
 			if (--n0 == 0) goto finish0;                           \
-			if (lcp0 > lcp1)  goto lcp_0gt1gt2;                    \
-			if (lcp0 == lcp1) goto lcp_0eq1gt2;                    \
-			if (lcp0 > lcp2)  goto lcp_1gt0gt2;                    \
-			if (lcp0 == lcp2) goto lcp_1gt0eq2;                    \
-			goto lcp_1gt2gt0;                                      \
+			assert(lcp1 >= lcp2);                                  \
+			if (lcp1 > lcp2) {                                     \
+				if (lcp0 > lcp1)  goto lcp_0gt1gt2;            \
+				if (lcp0 == lcp1) goto lcp_0eq1gt2;            \
+				if (lcp0 > lcp2)  goto lcp_1gt0gt2;            \
+				if (lcp0 == lcp2) goto lcp_1gt0eq2;            \
+				goto lcp_1gt2gt0;                              \
+			} else {                                               \
+				/* from0 is a prefix of from2 */               \
+				if (lcp0 > lcp1)  goto lcp_0gt1eq2;            \
+				if (lcp0 == lcp1) goto lcp_0eq1eq2;            \
+				goto lcp_1eq2gt0;                              \
+			}                                                      \
 		} else if (cmp02 == 0) {                                       \
 			debug()<<"\t0 = 1 = 2\n";                              \
 			assert(lcp01 == lcp02);                                \

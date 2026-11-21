@@ -354,7 +354,8 @@ multikey_multipivot(unsigned char** strings, size_t n, size_t depth)
 	static_assert(Pivots > 0, "Pivots must be non-zero");
 	static_assert(total_buckets(Pivots) < 0x100, "total number of bucket must be max 255");
 	if (n < 15000) {
-		mkqsort(strings, n, depth);
+		if (n > 1)
+			mkqsort(strings, n, depth);
 		return;
 	}
 	// TODO: collect frequencies to gain knowledge about distribution
@@ -406,7 +407,7 @@ multikey_multipivot(unsigned char** strings, size_t n, size_t depth)
 		unsigned char** sorted = (unsigned char**)
 			malloc(n*sizeof(unsigned char*));
 		if (!sorted) abort();
-		static std::array<size_t, total_buckets(Pivots)> bucketindex;
+		std::array<size_t, total_buckets(Pivots)> bucketindex;
 		bucketindex[0] = 0;
 		for (unsigned i=1; i < total_buckets(Pivots); ++i)
 			bucketindex[i] = bucketindex[i-1] + bucketsize[i-1];

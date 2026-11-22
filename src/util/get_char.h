@@ -5,6 +5,7 @@
 #define GET_CHAR_H
 
 #include <cstddef>
+#include <cstring>
 #include <inttypes.h>
 #include <cassert>
 
@@ -50,85 +51,41 @@ template <>
 inline uint64_t
 get_char<uint64_t>(unsigned char* ptr, size_t depth)
 {
-	uint64_t c = 0;
-	if (ptr[depth] == 0) return c;
-	c = (uint64_t(ptr[depth]) << 56); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (uint64_t(ptr[depth]) << 48); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (uint64_t(ptr[depth]) << 40); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (uint64_t(ptr[depth]) << 32); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (ptr[depth] << 24); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (ptr[depth] << 16); ++ptr;
-	if (ptr[depth] == 0) return c;
-	c |= (ptr[depth] << 8); ++ptr;
-	c |= ptr[depth];
-	return c;
+	assert(ptr);
+	ptr += depth;
+	// The eighth byte is readable once the first seven are non-NUL.
+	uint64_t key = 0;
+	for (size_t i = 0; i < 7; ++i) {
+		if (ptr[i]) continue;
+		std::memcpy(&key, ptr, i);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		return __builtin_bswap64(key);
+#else
+		return key;
+#endif
+	}
+
+	std::memcpy(&key, ptr, sizeof(key));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap64(key);
+#else
+	return key;
+#endif
 }
 
 template <typename CharT, int depth>
 static inline CharT
 get_char(unsigned char* ptr)
 {
-	if (sizeof(CharT) == 1) {
-		return ptr[depth];
-	}
-	else if (sizeof(CharT) == 2) {
-		if (ptr[depth] == 0) return 0;
-		else                 return (ptr[depth] << 8) | ptr[depth+1];
-	}
-	else if (sizeof(CharT) == 4) {
-		CharT c = 0;
-
-		if (ptr[depth] == 0) return c;
-		c = (ptr[depth] << 24);
-		++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (ptr[depth] << 16);
-		++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (ptr[depth] << 8);
-		++ptr;
-
-		c |= ptr[depth];
-
-		return c;
-	}
-	else if (sizeof(CharT) == 8) {
-		CharT c = 0;
-
-		if (ptr[depth] == 0) return c;
-		c = (uint64_t(ptr[depth]) << 56); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (uint64_t(ptr[depth]) << 48); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (uint64_t(ptr[depth]) << 40); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (uint64_t(ptr[depth]) << 32); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (ptr[depth] << 24); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (ptr[depth] << 16); ++ptr;
-
-		if (ptr[depth] == 0) return c;
-		c |= (ptr[depth] << 8); ++ptr;
-
-		c |= ptr[depth];
-
-		return c;
-	}
+	if constexpr (sizeof(CharT) == 1)
+		return get_char<unsigned char>(ptr, depth);
+	else if constexpr (sizeof(CharT) == 2)
+		return get_char<uint16_t>(ptr, depth);
+	else if constexpr (sizeof(CharT) == 4)
+		return get_char<uint32_t>(ptr, depth);
 	else {
-		assert(0);
+		static_assert(sizeof(CharT) == 8);
+		return get_char<uint64_t>(ptr, depth);
 	}
 }
 

@@ -56,6 +56,14 @@ def parse_args() -> argparse.Namespace:
                    help="input files")
     p.add_argument("--raw", action="store_true",
                    help="pass --raw to sortstring for NUL-delimited inputs")
+    for region, label in (("text", "input text"), ("ptrs", "string pointer array")):
+        pages = p.add_mutually_exclusive_group()
+        pages.add_argument(f"--thp-{region}", dest=f"{region}_pages",
+                           action="store_const", const=f"--thp-{region}",
+                           help=f"request transparent huge pages for the {label}")
+        pages.add_argument(f"--hugetlb-{region}", dest=f"{region}_pages",
+                           action="store_const", const=f"--hugetlb-{region}",
+                           help=f"require HugeTLB pages for the {label}")
     p.add_argument("--outdir", type=Path, default=Path("data"),
                    help="output directory for JSON files (default: %(default)s)")
     p.add_argument("-o", "--report", type=Path, default=Path("report.html"),
@@ -116,36 +124,29 @@ def run_logged(cmd: list[str], log: Path, outputs: tuple[Path, ...], *,
     return False
 
 
-def run_plain(bin_path: Path, alg: str, inp: Path, raw: bool,
+def run_plain(bin_path: Path, alg: str, inp: Path, sort_options: list[str],
               iteration: int, outdir: Path) -> bool:
     bname = inp.name
     stats = outdir / f"run_{bname}_{alg}_{iteration}.json"
     log = outdir / f"run_{bname}_{alg}_{iteration}.log"
 
-    cmd: list[str] = []
-    cmd += [str(bin_path), f"--json-stats={stats}"]
-    if raw:
-        cmd += ["--raw"]
-    cmd += [alg, str(inp)]
+    cmd = [str(bin_path), f"--json-stats={stats}", *sort_options, alg, str(inp)]
 
     return run_logged(cmd, log, (stats,))
 
 
-def run_alloc(bin_path: Path, alloc_lib: Path, alg: str, inp: Path, raw: bool,
+def run_alloc(bin_path: Path, alloc_lib: Path, alg: str, inp: Path, sort_options: list[str],
               outdir: Path) -> bool:
     allocout = outdir / f"alloc_{inp.name}_{alg}.json"
     log = allocout.with_suffix(".log")
     cmd = ["env", f"LD_PRELOAD={alloc_lib.resolve()}", str(bin_path),
-           f"--alloc-stats={allocout}"]
-    if raw:
-        cmd += ["--raw"]
-    cmd += [alg, str(inp)]
+           f"--alloc-stats={allocout}", *sort_options, alg, str(inp)]
 
     return run_logged(cmd, log, (allocout,))
 
 
 def run_perf(bin_path: Path, alg: str, inp: Path, iteration: int,
-             outdir: Path, perf_group: tuple[str, str, str], raw: bool) -> bool:
+             outdir: Path, perf_group: tuple[str, str, str], sort_options: list[str]) -> bool:
     bname = inp.name
     stats = outdir / f"run_{bname}_{alg}_{iteration}.json"
     perfout = outdir / f"perf_{bname}_{alg}_{iteration}.json"
@@ -179,10 +180,8 @@ def run_perf(bin_path: Path, alg: str, inp: Path, iteration: int,
             str(bin_path),
             f"--perf-ctrl-fd={control_write},{ack_read}",
             f"--json-stats={stats}",
+            *sort_options, alg, str(inp),
         ]
-        if raw:
-            cmd += ["--raw"]
-        cmd += [alg, str(inp)]
 
         if not run_logged(cmd, log, (stats, perfout),
                           pass_fds=(control_read, control_write, ack_read, ack_write)):
@@ -355,7 +354,7 @@ def read_recorded_switches(bin_path: Path) -> dict[str, list[str]]:
 
 
 def write_meta(args: argparse.Namespace, groups: list[tuple[str, str, str]],
-               bin_path: Path, allocation_pass: bool) -> None:
+               bin_path: Path, sort_options: list[str], allocation_pass: bool) -> None:
     cmake_cache = read_cmake_cache(args.build_dir)
     meta = {
         "timestamp_utc": _datetime.datetime.now(_datetime.UTC).isoformat(),
@@ -390,6 +389,7 @@ def write_meta(args: argparse.Namespace, groups: list[tuple[str, str, str]],
             "no_alloc": args.no_alloc,
             "allocation_pass": allocation_pass,
             "skip_build": args.skip_build,
+            "sortstring_options": sort_options,
         },
     }
     (args.outdir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
@@ -426,9 +426,11 @@ def main() -> int:
         sys.exit("ERROR: perf not found on PATH")
 
     algs = args.algs or discover_algs(bin_path)
+    sort_options = ["--raw"] if args.raw else []
+    sort_options.extend(flag for flag in (args.text_pages, args.ptrs_pages) if flag is not None)
     args.outdir.mkdir(parents=True, exist_ok=True)
     perf_groups = discover_perf_groups(args.perf_groups)
-    write_meta(args, perf_groups, bin_path, allocation_pass=alloc_lib is not None)
+    write_meta(args, perf_groups, bin_path, sort_options, allocation_pass=alloc_lib is not None)
 
     print(f"algs    = {' '.join(algs)}")
     print(f"inputs  = {' '.join(str(i) for i in inputs)}")
@@ -445,11 +447,11 @@ def main() -> int:
             for it in range(1, args.iters + 1):
                 if it == 1:
                     print(f"  {inp.name} {alg} iter={it} [perf=off] ...")
-                    success = run_plain(bin_path, alg, inp, args.raw, it, args.outdir)
+                    success = run_plain(bin_path, alg, inp, sort_options, it, args.outdir)
                 else:
                     group = perf_groups[(it - 2) % len(perf_groups)]
                     print(f"  {inp.name} {alg} iter={it} [perf={group[0]}:{group[2]}] ...")
-                    success = run_perf(bin_path, alg, inp, it, args.outdir, group, args.raw)
+                    success = run_perf(bin_path, alg, inp, it, args.outdir, group, sort_options)
                 completed_iterations += success
                 failed_runs += not success
 
@@ -457,7 +459,7 @@ def main() -> int:
         for inp in inputs:
             for alg in algs:
                 print(f"  {inp.name} {alg} [allocation pass] ...")
-                failed_runs += not run_alloc(bin_path, alloc_lib, alg, inp, args.raw, args.outdir)
+                failed_runs += not run_alloc(bin_path, alloc_lib, alg, inp, sort_options, args.outdir)
 
     if failed_runs:
         print(f"ERROR: {failed_runs} benchmark run(s) failed; see logs in {args.outdir}/",

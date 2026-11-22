@@ -154,7 +154,8 @@ Pipeline:
      with `--inputs` and use valid UTF-8 paths for JSON reporting. The scripts
      produce these JSON files under `data/`:
 
-       - `run_<input>_<alg>_<iter>.json` — sortstring's own timing.
+       - `run_<input>_<alg>_<iter>.json` — sortstring's timing and input page
+         backing.
        - `perf_<input>_<alg>_<iter>.json` — `perf stat -j` counters and
          metrics for perf iterations.
        - `perfmeta_<input>_<alg>_<iter>.json` — perf group used for that
@@ -170,6 +171,9 @@ Pipeline:
      with `libsortalloc.so` preloaded and perf disabled. That extra run
      contributes only allocation statistics, scoped to the sort. `--no-alloc`
      skips the extra run.
+
+     The `--thp-text`, `--thp-ptrs`, `--hugetlb-text`, and `--hugetlb-ptrs`
+     options are forwarded to all benchmark passes.
 
      The benchmark exits with a nonzero status if a run fails. It generates
      a report when at least one timing iteration succeeds, and keeps the

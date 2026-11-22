@@ -24,11 +24,36 @@
 #include <libgen.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 namespace {
+
+enum class page_mode { system_default, thp, hugetlb };
+
+const char *
+page_mode_name(page_mode mode)
+{
+	switch (mode) {
+	case page_mode::thp:     return "thp";
+	case page_mode::hugetlb: return "hugetlb";
+	default:                 return "default";
+	}
+}
+
+bool
+select_page_mode(page_mode &mode, page_mode requested, const char *region)
+{
+	if (mode != page_mode::system_default && mode != requested) {
+		std::fprintf(stderr, "ERROR: --thp-%s and --hugetlb-%s are mutually exclusive.\n",
+			region, region);
+		return false;
+	}
+	mode = requested;
+	return true;
+}
 
 struct {
 	const routine *r          = nullptr;
@@ -39,8 +64,8 @@ struct {
 	bool suffixsorting    = false;
 	bool check_result     = false;
 	bool write            = false;
-	bool hugetlb_text     = false;
-	bool hugetlb_pointers = false;
+	page_mode text_pages = page_mode::system_default;
+	page_mode pointer_pages = page_mode::system_default;
 	bool text_raw         = false;
 	int perf_control_fd   = -1;
 	int perf_ack_fd       = -1;
@@ -194,10 +219,10 @@ hugetlb_page_size()
 }
 
 size_t
-mapping_length(size_t bytes, bool hugetlb)
+mapping_length(size_t bytes, page_mode mode)
 {
 	size_t page_size = getpagesize();
-	if (hugetlb) {
+	if (mode == page_mode::hugetlb) {
 		static const size_t huge_page_size = hugetlb_page_size();
 		page_size = huge_page_size;
 	}
@@ -211,18 +236,28 @@ mapping_length(size_t bytes, bool hugetlb)
 }
 
 [[nodiscard]] mapping
-alloc_bytes(size_t bytes, bool hugetlb, const char *name)
+alloc_bytes(size_t bytes, page_mode mode, const char *name)
 {
 	int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
-	if (hugetlb)
+	if (mode == page_mode::hugetlb)
 		map_flags |= MAP_HUGETLB;
-	const size_t length = mapping_length(bytes, hugetlb);
+	const size_t length = mapping_length(bytes, mode);
 	void *p = mmap(nullptr, length, PROT_READ | PROT_WRITE, map_flags, -1, 0);
 	if (p == MAP_FAILED) {
 		const int error = errno;
 		std::fprintf(stderr, "ERROR: unable to mmap %s (%zu bytes%s): %s.\n",
-			name, length, hugetlb ? ", HugeTLB" : "",
+			name, length, mode == page_mode::hugetlb ? ", HugeTLB" : "",
 			std::strerror(error));
+		std::exit(1);
+	}
+#if defined(PR_SET_VMA) && defined(PR_SET_VMA_ANON_NAME)
+	// Keep the anonymous input mappings separate in smaps.
+	if (mode != page_mode::hugetlb)
+		prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, length, name);
+#endif
+	if (mode == page_mode::thp && madvise(p, length, MADV_HUGEPAGE) != 0) {
+		std::fprintf(stderr, "ERROR: MADV_HUGEPAGE failed for %s: %s.\n",
+			name, std::strerror(errno));
 		std::exit(1);
 	}
 	return {p, length};
@@ -235,7 +270,7 @@ alloc_pointers(size_t num)
 		std::fprintf(stderr, "ERROR: string pointer array size overflow.\n");
 		std::exit(1);
 	}
-	return alloc_bytes(num * sizeof(unsigned char *), opts.hugetlb_pointers, "sortstring-ptrs");
+	return alloc_bytes(num * sizeof(unsigned char *), opts.pointer_pages, "sortstring-ptrs");
 }
 
 bool
@@ -284,7 +319,7 @@ input_copy(const char *fname, size_t &text_len)
 			fname);
 		std::exit(1);
 	}
-	const auto region = alloc_bytes(filesize, opts.hugetlb_text, "sortstring-text");
+	const auto region = alloc_bytes(filesize, opts.text_pages, "sortstring-text");
 	auto *text = static_cast<unsigned char *>(region.data);
 	const size_t block_size = 128*1024;
 	for (size_t i=0; i < (size_t)filesize; ) {
@@ -336,7 +371,7 @@ input_mmap(const char *fname, size_t &text_len)
 			fname);
 		std::exit(1);
 	}
-	const size_t length = mapping_length(filesize, false);
+	const size_t length = mapping_length(filesize, page_mode::system_default);
 	void *raw = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
 	if (raw == MAP_FAILED) {
 		std::fprintf(stderr,
@@ -357,7 +392,7 @@ input_mmap(const char *fname, size_t &text_len)
 mapping
 readbytes(const char *fname, size_t &text_len)
 {
-	if (opts.text_raw && !opts.hugetlb_text)
+	if (opts.text_raw && opts.text_pages == page_mode::system_default)
 		return input_mmap(fname, text_len);
 	return input_copy(fname, text_len);
 }
@@ -473,8 +508,23 @@ json_escape(std::string_view s)
 	return out;
 }
 
+struct input_vmas {
+	vma_snapshot text;
+	vma_snapshot pointers;
+};
+
+std::string
+page_stats_json(page_mode mode, const vma_snapshot &vma)
+{
+	const auto &backing = vma.backing;
+	return std::string("{\"requested\": \"") + page_mode_name(mode) +
+		"\", \"thp_pmd_bytes\": " + (backing ? std::to_string(backing->thp_pmd_bytes) : "null") +
+		", \"hugetlb_bytes\": " + (backing ? std::to_string(backing->hugetlb_bytes) : "null") +
+		"}";
+}
+
 bool
-write_json_stats(size_t n)
+write_json_stats(size_t n, const input_vmas &vmas)
 {
 	FILE *fp = std::fopen(opts.json_stats_filename.c_str(), "w");
 	if (!fp) {
@@ -492,6 +542,10 @@ write_json_stats(size_t n)
 		"  \"input\": \"%s\",\n"
 		"  \"input_path\": \"%s\",\n"
 		"  \"n_strings\": %zu,\n"
+		"  \"memory_pages\": {\n"
+		"    \"text\": %s,\n"
+		"    \"pointers\": %s\n"
+		"  },\n"
 		"  \"wall_ms\": %.6f,\n"
 		"  \"user_ms\": %.6f,\n"
 		"  \"sys_ms\": %.6f,\n"
@@ -504,6 +558,8 @@ write_json_stats(size_t n)
 		json_escape(bazename(opts.input_filename)).c_str(),
 		json_escape(opts.input_filename).c_str(),
 		n,
+		page_stats_json(opts.text_pages, vmas.text).c_str(),
+		page_stats_json(opts.pointer_pages, vmas.pointers).c_str(),
 		gettime_wall_clock(),
 		gettime_user(),
 		gettime_sys(),
@@ -521,7 +577,7 @@ write_json_stats(size_t n)
 
 int
 run(const routine *r, const unsigned char *text, size_t text_len,
-    unsigned char **strings, size_t n)
+    unsigned char **strings, size_t n, const input_vmas &vmas)
 {
 	int ret = 0;
 	// Record the input for --check before anything is measured.
@@ -544,7 +600,7 @@ run(const routine *r, const unsigned char *text, size_t text_len,
 	if (opts.perf_control_fd >= 0)
 		perf_control_command("disable\n");
 	print_timing_results();
-	if (!opts.json_stats_filename.empty() && !write_json_stats(n))
+	if (!opts.json_stats_filename.empty() && !write_json_stats(n, vmas))
 		ret = 1;
 	if (tracker && tracker.dump(opts.alloc_stats_filename.c_str()) != 0)
 		ret = 1;
@@ -625,8 +681,7 @@ routine_information(const routine *r)
 }
 
 void
-input_information(unsigned char *text, size_t text_len,
-		unsigned char **strings, size_t strings_len)
+input_information(size_t text_len, size_t strings_len, const input_vmas &vmas)
 {
 	size_t input_mb = text_len / (1024*1024);
 	size_t input_kb = text_len / 1024;
@@ -640,8 +695,8 @@ input_information(unsigned char *text, size_t text_len,
 		std::printf("    size: %zu bytes\n", text_len);
 	std::printf("    strings: %zu\n", strings_len);
 	std::puts("");
-	std::string vma_info_text    = vma_info(text);
-	std::string vma_info_strings = vma_info(strings);
+	const auto &vma_info_text = vmas.text.description;
+	const auto &vma_info_strings = vmas.pointers.description;
 	if (vma_info_text == vma_info_strings) {
 		std::puts("VMA information for text and string pointer arrays:");
 		std::puts(vma_info_text.c_str());
@@ -717,14 +772,16 @@ usage(void)
 	     "                      Can be _very_ slow.\n"
 	     "   --write          : Writes sorted output to `/tmp/$USERNAME/alg.out'\n"
 	     "   --write=outfile  : Writes sorted output to `outfile'\n"
-	     "   --json-stats=FILE: Write a JSON object with timing results to FILE.\n"
+	     "   --json-stats=FILE: Write timing and input page backing to FILE as JSON.\n"
 	     "                      The input filename must be valid UTF-8.\n"
 	     "   --alloc-stats=FILE Write per-sort allocation stats (peak, total, call\n"
 	     "                      counts) to FILE. Requires LD_PRELOAD of\n"
 	     "                      libsortalloc.so; otherwise the option is a no-op.\n"
-	     "   --hugetlb-text   : Place the input text into huge pages.\n"
-	     "   --hugetlb-ptrs   : Place the string pointer array into huge pages.\n"
-	     "                      HugeTLB requires kernel and hardware support.\n"
+	     "   --thp-text       : Copy input text into memory advised for THP.\n"
+	     "   --thp-ptrs       : Advise THP for the string pointer array.\n"
+	     "                      The advice must succeed. The kernel may use base pages.\n"
+	     "   --hugetlb-text   : Require HugeTLB for the input text.\n"
+	     "   --hugetlb-ptrs   : Require HugeTLB for the string pointer array.\n"
 	     "   --raw            : The input file is in raw format: strings are delimited\n"
 	     "                      with NULL bytes instead of newlines.\n"
 	     "\n"
@@ -779,6 +836,8 @@ int main(int argc, char **argv)
 		{"perf-ctrl-fd",   1, 0, 1012},
 		{"alloc-stats",    1, 0, 1013},
 		{"algs-json",      0, 0, 1014},
+		{"thp-text",       0, 0, 1015},
+		{"thp-ptrs",       0, 0, 1016},
 		{0,                0, 0, 0}
 	};
 	while (1) {
@@ -810,10 +869,16 @@ int main(int argc, char **argv)
 			opts.json_stats_filename = optarg;
 			break;
 		case 1009:
-			opts.hugetlb_text = true;
+		case 1015:
+			if (!select_page_mode(opts.text_pages,
+					c == 1009 ? page_mode::hugetlb : page_mode::thp, "text"))
+				return 1;
 			break;
 		case 1010:
-			opts.hugetlb_pointers = true;
+		case 1016:
+			if (!select_page_mode(opts.pointer_pages,
+					c == 1010 ? page_mode::hugetlb : page_mode::thp, "ptrs"))
+				return 1;
 			break;
 		case 1011:
 			opts.text_raw = true;
@@ -885,8 +950,12 @@ int main(int argc, char **argv)
 		? create_suffixes(text, text_len, strings_len)
 		: create_strings(text, text_len, strings_len);
 	auto **strings = static_cast<unsigned char **>(pointer_mapping.data);
-	input_information(text, text_len, strings, strings_len);
-	ret = run(opts.r, text, text_len, strings, strings_len);
+	const input_vmas vmas{
+		vma_info(text, text_mapping.bytes),
+		vma_info(strings, pointer_mapping.bytes),
+	};
+	input_information(text_len, strings_len, vmas);
+	ret = run(opts.r, text, text_len, strings, strings_len, vmas);
 	if (!unmap_input(text_mapping, "input text"))
 		ret = 1;
 	if (!unmap_input(pointer_mapping, "string pointer array"))

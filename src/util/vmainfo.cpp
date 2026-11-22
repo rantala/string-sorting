@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -43,7 +44,24 @@ namespace {
 struct Entry {
 	std::string header;
 	std::vector<std::string> pairs;
+	unsigned long start = 0;
+	unsigned long end = 0;
+	huge_page_backing backing;
 };
+
+void
+add_backing(huge_page_backing &backing, const std::string &line)
+{
+	char field[32];
+	std::size_t kib;
+	if (std::sscanf(line.c_str(), "%31[^:]: %zu kB", field, &kib) != 2)
+		return;
+	const std::string_view name(field);
+	if (name == "AnonHugePages" || name == "ShmemPmdMapped" || name == "FilePmdMapped")
+		backing.thp_pmd_bytes += kib * 1024;
+	if (name == "Shared_Hugetlb" || name == "Private_Hugetlb")
+		backing.hugetlb_bytes += kib * 1024;
+}
 
 Entry
 find_entry(unsigned long target)
@@ -57,11 +75,14 @@ find_entry(unsigned long target)
 			continue;
 		if (!(a <= target && target < b))
 			continue;
+		e.start = a;
+		e.end = b;
 		e.header = std::move(line);
 		while (std::getline(f, line)) {
 			if (line.empty()) break;
 			if (line[0] < 'A' || line[0] > 'Z') break;
 			if (line.find(':') == std::string::npos) break;
+			add_backing(e.backing, line);
 			e.pairs.push_back(std::move(line));
 		}
 		break;
@@ -86,9 +107,19 @@ format(const Entry &e)
 
 } // namespace
 
-std::string
-vma_info(const void *ptr)
+vma_snapshot
+vma_info(const void *ptr, std::size_t mapped_bytes)
 {
-	auto target = reinterpret_cast<unsigned long>(ptr);
-	return format(find_entry(target));
+	const auto target = reinterpret_cast<unsigned long>(ptr);
+	const auto entry = find_entry(target);
+	vma_snapshot snapshot{format(entry), std::nullopt};
+	if (entry.pairs.empty() || mapped_bytes > entry.end - target)
+		return snapshot;
+
+	// An enclosing VMA can include other allocations. Its nonzero totals
+	// only describe this allocation when the bounds match.
+	if ((entry.start == target && mapped_bytes == entry.end - target) ||
+	    (entry.backing.thp_pmd_bytes == 0 && entry.backing.hugetlb_bytes == 0))
+		snapshot.backing = entry.backing;
+	return snapshot;
 }

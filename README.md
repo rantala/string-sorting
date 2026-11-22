@@ -106,25 +106,23 @@ emitted by the compiler.
 Huge pages
 ----------
 
-The default page size on many computer architectures is 4 kilobytes. When
-working with large data sets, this means that the input is spread to thousands
-of memory pages. Unfortunately random access in thousands of pages can be slow
-(see e.g. http://en.wikipedia.org/wiki/Translation_lookaside_buffer).
+Larger pages can reduce translation lookaside buffer (TLB) misses when
+sorting large inputs. Choose the page mode independently for the input text
+and the string pointer array on Linux.
 
-To alleviate this exact problem, many architectures have support for larger
-page size. For example modern x86 has support for 2/4 megabyte "huge pages".
-With such large pages, even large data sets fit into a much smaller amount of
-memory pages.
+| Mode | Input text | Pointer array | Behavior |
+|------|------------|---------------|----------|
+| Transparent huge pages | `--thp-text` | `--thp-ptrs` | Require `MADV_HUGEPAGE` to succeed before writing to the mapping. The kernel can allocate huge pages on demand and may use base pages. |
+| Explicit HugeTLB | `--hugetlb-text` | `--hugetlb-ptrs` | Use `MAP_HUGETLB`. The mapping requires enough HugeTLB pages and appropriate permissions. |
 
-In this program, support for huge pages is enabled using either --hugetlb-text
-or --hugetlb-ptrs, or both. The former option places the input data (i.e. the
-actual strings from the given file) into huge pages, and the latter option
-places the string pointer array into huge pages. Using huge pages in Linux
-requires CPU support, and properly adjusted kernel settings.
+With `--raw`, the default text mapping is file-backed. Both text options copy
+the file into an anonymous mapping. The pointer options leave the choice of
+text mapping to the text options. These flags apply to the input buffers.
 
-The external library libhugetlbfs (https://github.com/libhugetlbfs/libhugetlbfs)
-can be used to replace all calls to malloc to use huge pages. If this library is
-used, the aforementioned options are not needed.
+`--json-stats` records the requested mode, PMD-sized THP bytes, and explicit
+HugeTLB bytes for each input buffer under `memory_pages`. The backing counts
+come from `/proc/self/smaps` before sorting. A count is `null` if the backing
+cannot be attributed to the buffer.
 
 
 HTML report creation

@@ -55,6 +55,7 @@
  */
 
 #include "routine.h"
+#include "msd_ce9.h"
 #include "util/insertion_sort.h"
 #include "util/get_char.h"
 #include <cstddef>
@@ -600,32 +601,6 @@ enum {
 	CE9_PREFETCH     = 64,     /* strings to prefetch ahead */
 };
 
-/* Returns the 8 bytes starting at p in big-endian order, so that integer
- * comparison matches byte order, with the bytes after the terminating NUL
- * cleared. Reads up to 7 bytes past the NUL, but never across a page
- * boundary, so the read cannot fault. */
-static inline uint64_t
-ce9_load_key(const unsigned char *p)
-{
-	uint64_t raw;
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-	if (__builtin_expect(((uintptr_t)p & 4095) <= 4096 - 8, 1)) {
-		memcpy(&raw, p, 8);
-		const uint64_t zero = (raw - 0x0101010101010101ULL) & ~raw
-			& 0x8080808080808080ULL;
-		if (zero) {
-			const unsigned len = __builtin_ctzll(zero) >> 3;
-			raw &= len ? ~0ULL >> (64 - 8 * len) : 0;
-		}
-		return __builtin_bswap64(raw);
-	}
-#endif
-	raw = 0;
-	for (unsigned i = 0; i < 8 && p[i]; ++i)
-		raw |= uint64_t(p[i]) << (56 - 8 * i);
-	return raw;
-}
-
 /* Stable sort of n < CE9_LEAF keys without data-dependent branches: key i
  * is preceded by earlier keys <= it and later keys < it. Both counting
  * loops vectorize. */
@@ -876,23 +851,64 @@ msd_CE9_(unsigned char** strings, uint64_t* keys, size_t n, size_t depth,
 		return;
 	}
 }
-void msd_CE9(unsigned char** strings, size_t n)
+msd_CE9_scratch::~msd_CE9_scratch()
+{
+	free(keys_);
+	free(tmp_strings_);
+	free(tmp_keys_);
+}
+
+void
+msd_CE9_scratch::reserve(size_t n)
+{
+	if (n <= capacity_) return;
+	free(keys_);
+	free(tmp_strings_);
+	free(tmp_keys_);
+	keys_ = (uint64_t*) malloc(n*sizeof(uint64_t));
+	if (!keys_) abort();
+	tmp_strings_ = (unsigned char**) malloc(n*sizeof(unsigned char*));
+	if (!tmp_strings_) abort();
+	tmp_keys_ = (uint64_t*) malloc(n*sizeof(uint64_t));
+	if (!tmp_keys_) abort();
+	capacity_ = n;
+}
+
+uint64_t*
+msd_CE9_scratch::keys(size_t n)
+{
+	reserve(n);
+	return keys_;
+}
+
+void
+msd_CE9_sort_from(unsigned char** strings, size_t n, size_t depth,
+		msd_CE9_scratch& scratch)
 {
 	if (n < CE9_LEAF) {
-		ce9_leaf_fresh(strings, n, 0);
+		ce9_leaf_fresh(strings, n, depth);
 		return;
 	}
-	uint64_t* keys = (uint64_t*) malloc(n*sizeof(uint64_t));
-	if (!keys) abort();
-	unsigned char** tmp_strings = (unsigned char**)
-		malloc(n*sizeof(unsigned char*));
-	if (!tmp_strings) abort();
-	uint64_t* tmp_keys = (uint64_t*) malloc(n*sizeof(uint64_t));
-	if (!tmp_keys) abort();
-	msd_CE9_(strings, keys, n, 0, 8, tmp_strings, tmp_keys, false);
-	free(keys);
-	free(tmp_strings);
-	free(tmp_keys);
+	scratch.reserve(n);
+	msd_CE9_(strings, scratch.keys_, n, depth, 8, scratch.tmp_strings_,
+			scratch.tmp_keys_, false);
+}
+
+void
+msd_CE9_sort_cached(unsigned char** strings, size_t n, size_t depth,
+		unsigned used, msd_CE9_scratch& scratch)
+{
+	assert(used < 8);
+	if (n < 2) return;
+	scratch.reserve(n);
+	msd_CE9_(strings, scratch.keys_, n, depth, used, scratch.tmp_strings_,
+			scratch.tmp_keys_, false);
+}
+
+void msd_CE9(unsigned char** strings, size_t n)
+{
+	msd_CE9_scratch scratch;
+	msd_CE9_sort_from(strings, n, 0, scratch);
 }
 ROUTINE_REGISTER_SINGLECORE(msd_CE9,
 	"CE9: cached 8-byte keys+prefix skipping+prefetch+rank sort leaves (LLM generated)")

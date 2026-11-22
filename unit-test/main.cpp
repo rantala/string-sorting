@@ -406,6 +406,14 @@ routine_inputs()
 			            random_string("ab", 0, 12));
 		}
 		add_routine_input(inputs, "long common prefix n=5000", v);
+
+		size_t begin = 0;
+		for (size_t length : {513, 87, 257, 640, 29}) {
+			const size_t end = begin + length;
+			std::sort(v.begin() + begin, v.begin() + end);
+			begin = end;
+		}
+		add_routine_input(inputs, "uneven runs with long common prefixes n=5000", v);
 	}
 
 	// Every string is a prefix of the longer ones.
@@ -456,7 +464,7 @@ routine_inputs()
 // Returns an empty string if the output is correct, the problem otherwise.
 static std::string
 check_routine_output(const routine_input &in,
-                     const std::vector<unsigned char *> &actual)
+                     const std::vector<unsigned char *> &actual, bool stable)
 {
 	for (size_t i = 0; i < actual.size(); ++i)
 		if (strcmp_u(actual[i], in.expected[i]) != 0)
@@ -464,6 +472,8 @@ check_routine_output(const routine_input &in,
 			       " of " + std::to_string(actual.size());
 	if (pointer_digest(actual) != in.digest)
 		return "output pointers are not a permutation of the input";
+	if (stable && actual != in.expected)
+		return "output changed the order of equal strings";
 	return "";
 }
 
@@ -481,16 +491,18 @@ test_routines(const std::vector<std::string_view> &only = {})
 		assert(std::any_of(routines, routines + routines_cnt,
 		                   [&](auto *r) { return name == r->name; }));
 	for (unsigned i=0; i < routines_cnt; ++i) {
+		const std::string_view name = routines[i]->name;
 		if (!only.empty() && std::find(only.begin(), only.end(),
-		                               routines[i]->name) == only.end())
+		                               name) == only.end())
 			continue;
+		const bool stable = name == "powersort_lcp" || name == "powersort_lcp_ovc2";
 		std::cerr << __PRETTY_FUNCTION__
-			<< " [" << routines[i]->name << "] " << std::flush;
+			<< " [" << name << "] " << std::flush;
 		const auto start = std::chrono::steady_clock::now();
 		for (const auto &in : inputs) {
 			auto actual = in.strings;
 			routines[i]->f(actual.data(), actual.size());
-			const std::string problem = check_routine_output(in, actual);
+			const std::string problem = check_routine_output(in, actual, stable);
 			if (!problem.empty())
 				failures.push_back(std::string(routines[i]->name) +
 					" on '" + in.name + "': " + problem);

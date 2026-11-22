@@ -43,13 +43,18 @@
 #include "util/debug.h"
 #include "util/insertion_sort.h"
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <iterator>
 #include <cassert>
 #include <tuple>
+#include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <sstream>
+#include <type_traits>
 
 // Handle very long strings. I guess in most cases we could choose smaller type
 // to save some memory.
@@ -350,6 +355,242 @@ mergesort_lcp_2way_parallel(unsigned char** strings, size_t n)
 }
 ROUTINE_REGISTER_MULTICORE(mergesort_lcp_2way_parallel,
 		"Parallel LCP mergesort with 2way merger")
+
+// Run scheduling follows Munro and Wild (ESA 2018), doi:10.4230/LIPIcs.ESA.2018.63.
+// Offset-value coding follows Kuhrt et al. (BTW 2025), doi:10.18420/BTW2025-10.
+namespace {
+
+constexpr size_t powersort_min_run = 24;
+
+struct NaturalRun {
+	size_t end;
+	bool descending;
+};
+
+NaturalRun find_natural_run(unsigned char** strings, size_t begin, size_t n)
+{
+	const auto less = [](const unsigned char* a, const unsigned char* b) {
+		return std::strcmp(reinterpret_cast<const char*>(a),
+		                   reinterpret_cast<const char*>(b)) < 0;
+	};
+	size_t end = begin + 1;
+	if (end == n)
+		return {end, false};
+
+	const bool descending = less(strings[end], strings[begin]);
+	// A descending run excludes ties so reversing it preserves stability.
+	do {
+		++end;
+	} while (end < n && less(strings[end], strings[end - 1]) == descending);
+	return {end, descending};
+}
+
+unsigned run_boundary_power(size_t begin, size_t middle, size_t end, size_t n)
+{
+	// These are twice the run midpoints. Read their binary fractional
+	// digits relative to 2*n until they lie on opposite sides of a split.
+	size_t left = begin + middle;
+	size_t right = middle + end;
+	for (unsigned power = 1; ; ++power) {
+		if (left >= n) {
+			left -= n;
+			right -= n;
+		} else if (right >= n) {
+			return power;
+		}
+		left *= 2;
+		right *= 2;
+	}
+}
+
+template <bool CacheBytes>
+class LcpPowersort {
+	using Code = std::conditional_t<CacheBytes, uint64_t, size_t>;
+
+	struct PendingRun {
+		size_t begin;
+		unsigned power;
+	};
+
+	unsigned char** strings;
+	size_t n;
+	std::unique_ptr<Code[]> codes;
+	// A forward merge can leave the right run in the original array.
+	std::unique_ptr<unsigned char*[]> left_strings;
+	std::unique_ptr<Code[]> left_codes;
+	size_t left_capacity = 0;
+
+	static Code make_code(unsigned char* string, size_t depth)
+	{
+		if constexpr (CacheBytes) {
+			// Beyond the packed range use a shorter known prefix. Equal
+			// codes still fall back to comparing from the cached bytes.
+			constexpr uint64_t max_depth = UINT64_MAX >> 16;
+			depth = std::min<uint64_t>(depth, max_depth);
+			return (uint64_t(depth) << 16) | get_char<uint16_t>(string, depth);
+		}
+		return depth;
+	}
+
+	static size_t prefix_length(Code code)
+	{
+		if constexpr (CacheBytes)
+			return code >> 16;
+		return code;
+	}
+
+	size_t prepare_run(size_t begin, NaturalRun run)
+	{
+		if (run.descending)
+			std::reverse(strings + begin, strings + run.end);
+		if (run.end - begin < powersort_min_run) {
+			run.end = begin + std::min(powersort_min_run, n - begin);
+			insertion_sort(strings + begin, run.end - begin, 0);
+		}
+
+		codes[begin] = make_code(strings[begin], 0);
+		for (size_t i = begin + 1; i < run.end; ++i)
+			codes[i] = make_code(strings[i], lcp(strings[i - 1], strings[i]));
+		return run.end;
+	}
+
+	template <bool SaveCodes>
+	void merge(size_t begin, size_t middle, size_t end)
+	{
+		const size_t left_size = middle - begin;
+		if (left_size > left_capacity) {
+			left_capacity = std::max(left_size, std::min(2 * left_capacity, n));
+			left_strings.reset();
+			left_codes.reset();
+			left_strings.reset(new unsigned char*[left_capacity]);
+			left_codes.reset(new Code[left_capacity]);
+		}
+
+		std::copy_n(strings + begin, left_size, left_strings.get());
+		std::copy_n(codes.get() + begin, left_size, left_codes.get());
+		size_t left = 0, right = middle, out = begin;
+		Code left_code = left_codes[0], right_code = codes[middle];
+		// Each head's code is relative to the last string emitted.
+		while (left < left_size && right < end) {
+			const size_t left_depth = prefix_length(left_code);
+			const size_t right_depth = prefix_length(right_code);
+			bool take_left = left_depth > right_depth;
+			size_t common = 0;
+			if (left_depth == right_depth) {
+				int order;
+				common = left_depth;
+				if constexpr (CacheBytes) {
+					const uint16_t a = left_code, b = right_code;
+					if (a != b) {
+						order = int(a) - int(b);
+						common += (a >> 8) == (b >> 8);
+					} else if (is_end(a)) {
+						order = 0;
+						common += a != 0;
+					} else {
+						std::tie(order, common) =
+							compare(left_strings[left], strings[right], common + 2);
+					}
+				} else {
+					std::tie(order, common) =
+						compare(left_strings[left], strings[right], common);
+				}
+				take_left = order <= 0;
+			}
+
+			if (take_left) {
+				strings[out] = left_strings[left++];
+				if constexpr (SaveCodes)
+					codes[out] = left_code;
+				if (common > right_depth)
+					right_code = make_code(strings[right], common);
+				if (left < left_size)
+					left_code = left_codes[left];
+			} else {
+				strings[out] = strings[right++];
+				if constexpr (SaveCodes)
+					codes[out] = right_code;
+				if (common > left_depth)
+					left_code = make_code(left_strings[left], common);
+				if (right < end)
+					right_code = codes[right];
+			}
+			++out;
+		}
+
+		if (left < left_size) {
+			std::copy_n(left_strings.get() + left, left_size - left, strings + out);
+			if constexpr (SaveCodes) {
+				codes[out] = left_code;
+				std::copy_n(left_codes.get() + left + 1, left_size - left - 1,
+				            codes.get() + out + 1);
+			}
+		} else if constexpr (SaveCodes) {
+			// The right tail is already in place. Only its first code changed.
+			codes[out] = right_code;
+		}
+	}
+
+public:
+	LcpPowersort(unsigned char** strings, size_t n) : strings(strings), n(n) {}
+
+	void sort()
+	{
+		if (n < 2)
+			return;
+		const auto first = find_natural_run(strings, 0, n);
+		if (first.end == n) {
+			if (first.descending)
+				std::reverse(strings, strings + n);
+			return;
+		}
+		if (n <= powersort_min_run) {
+			insertion_sort(strings, n, 0);
+			return;
+		}
+
+		codes.reset(new Code[n]);
+		std::array<PendingRun, std::numeric_limits<size_t>::digits> pending;
+		size_t height = 0;
+		size_t begin = 0, middle = prepare_run(begin, first);
+		while (middle < n) {
+			const size_t end = prepare_run(middle, find_natural_run(strings, middle, n));
+			// The power belongs to the boundary between the original runs.
+			const unsigned power = run_boundary_power(begin, middle, end, n);
+			while (height != 0 && pending[height - 1].power > power) {
+				const size_t left = pending[--height].begin;
+				merge<true>(left, begin, middle);
+				begin = left;
+			}
+			assert(height < pending.size());
+			pending[height++] = {begin, power};
+			begin = middle;
+			middle = end;
+		}
+		while (height > 1) {
+			const size_t left = pending[--height].begin;
+			merge<true>(left, begin, n);
+			begin = left;
+		}
+		assert(height == 1);
+		merge<false>(pending[0].begin, begin, n);
+	}
+};
+
+void powersort_lcp(unsigned char** strings, size_t n)
+{
+	LcpPowersort<false>(strings, n).sort();
+}
+
+void powersort_lcp_ovc2(unsigned char** strings, size_t n)
+{
+	LcpPowersort<true>(strings, n).sort();
+}
+
+} // namespace
+
+ROUTINE_REGISTER_SINGLECORE(powersort_lcp, "Powersort with LCP merging (LLM generated)")
+ROUTINE_REGISTER_SINGLECORE(powersort_lcp_ovc2, "Powersort with 2-byte offset-value codes (LLM generated)")
 
 /*******************************************************************************
  *

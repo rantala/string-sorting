@@ -269,7 +269,7 @@ mergesort_lcp_2way(unsigned char** strings, size_t n)
 	free(lcp_output);
 	free(tmp);
 }
-ROUTINE_REGISTER_SINGLECORE(mergesort_lcp_2way, "LCP mergesort with 2way merger")
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_lcp_2way, "LCP mergesort with 2way merger")
 
 template <bool OutputLCP>
 MergeResult
@@ -353,7 +353,7 @@ mergesort_lcp_2way_parallel(unsigned char** strings, size_t n)
 	free(lcp_output);
 	free(tmp);
 }
-ROUTINE_REGISTER_MULTICORE(mergesort_lcp_2way_parallel,
+ROUTINE_REGISTER_MULTICORE_STABLE(mergesort_lcp_2way_parallel,
 		"Parallel LCP mergesort with 2way merger")
 
 // Run scheduling follows Munro and Wild (ESA 2018), doi:10.4230/LIPIcs.ESA.2018.63.
@@ -589,8 +589,8 @@ void powersort_lcp_ovc2(unsigned char** strings, size_t n)
 
 } // namespace
 
-ROUTINE_REGISTER_SINGLECORE(powersort_lcp, "Powersort with LCP merging (LLM generated)")
-ROUTINE_REGISTER_SINGLECORE(powersort_lcp_ovc2, "Powersort with 2-byte offset-value codes (LLM generated)")
+ROUTINE_REGISTER_SINGLECORE_STABLE(powersort_lcp, "Powersort with LCP merging (LLM generated)")
+ROUTINE_REGISTER_SINGLECORE_STABLE(powersort_lcp_ovc2, "Powersort with 2-byte offset-value codes (LLM generated)")
 
 /*******************************************************************************
  *
@@ -1080,7 +1080,7 @@ mergesort_lcp_3way(unsigned char** strings, size_t n)
 	free(lcp_tmp);
 	free(input_tmp);
 }
-ROUTINE_REGISTER_SINGLECORE(mergesort_lcp_3way, "LCP mergesort with 3way merger")
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_lcp_3way, "LCP mergesort with 3way merger")
 
 template <bool OutputLCP>
 MergeResult
@@ -1212,7 +1212,7 @@ mergesort_lcp_3way_parallel(unsigned char** strings, size_t n)
 	free(lcp_tmp);
 	free(input_tmp);
 }
-ROUTINE_REGISTER_MULTICORE(mergesort_lcp_3way_parallel,
+ROUTINE_REGISTER_MULTICORE_STABLE(mergesort_lcp_3way_parallel,
 		"Parallel LCP mergesort with 3way merger")
 
 /*******************************************************************************

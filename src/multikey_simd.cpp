@@ -318,11 +318,11 @@ void multikey_simd2(unsigned char** strings, size_t n)
 void multikey_simd4(unsigned char** strings, size_t n)
 { multikey_simd<uint32_t>(strings, n, 0); }
 
-ROUTINE_REGISTER_SINGLECORE(multikey_simd1,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd1,
 		"multikey_simd with 1byte alphabet")
-ROUTINE_REGISTER_SINGLECORE(multikey_simd2,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd2,
 		"multikey_simd with 2byte alphabet")
-ROUTINE_REGISTER_SINGLECORE(multikey_simd4,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd4,
 		"multikey_simd with 4byte alphabet")
 
 /*
@@ -391,11 +391,11 @@ void multikey_simd_b_2(unsigned char** strings, size_t n)
 void multikey_simd_b_4(unsigned char** strings, size_t n)
 { multikey_simd_preallocated<uint32_t>(strings, n); }
 
-ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_1,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd_b_1,
 		"multikey_simd with 1byte alphabet + prealloc + prefetch")
-ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_2,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd_b_2,
 		"multikey_simd with 2byte alphabet + prealloc + prefetch")
-ROUTINE_REGISTER_SINGLECORE(multikey_simd_b_4,
+ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd_b_4,
 		"multikey_simd with 4byte alphabet + prealloc + prefetch")
 
 template <typename CharT, isa Isa = isa::sse2>
@@ -464,28 +464,28 @@ void multikey_simd_parallel2(unsigned char** strings, size_t n)
 void multikey_simd_parallel4(unsigned char** strings, size_t n)
 { multikey_simd_parallel<uint32_t>(strings, n, 0); }
 
-ROUTINE_REGISTER_MULTICORE(multikey_simd_parallel1,
+ROUTINE_REGISTER_MULTICORE_STABLE(multikey_simd_parallel1,
 		"parallel multikey_simd with 1byte alphabet")
-ROUTINE_REGISTER_MULTICORE(multikey_simd_parallel2,
+ROUTINE_REGISTER_MULTICORE_STABLE(multikey_simd_parallel2,
 		"parallel multikey_simd with 2byte alphabet")
-ROUTINE_REGISTER_MULTICORE(multikey_simd_parallel4,
+ROUTINE_REGISTER_MULTICORE_STABLE(multikey_simd_parallel4,
 		"parallel multikey_simd with 4byte alphabet")
 
 #define REGISTER_MULTIKEY_SIMD(Isa, Description, Bytes, CharT)                          \
 	static void multikey_simd_##Isa##_##Bytes(unsigned char **strings, size_t n)      \
 	{ multikey_simd<CharT, isa::Isa>(strings, n, 0); }                                 \
-	ROUTINE_REGISTER_WHEN(multikey_simd_##Isa##_##Bytes,                               \
+	ROUTINE_REGISTER_STABLE_WHEN(multikey_simd_##Isa##_##Bytes,                        \
 		"multikey_simd with " #Bytes "byte alphabet (" Description ")",            \
 		0, simd_buckets::supported<isa::Isa>())                                  \
 	static void multikey_simd_b_##Isa##_##Bytes(unsigned char **strings, size_t n)    \
 	{ multikey_simd_preallocated<CharT, isa::Isa>(strings, n); }                       \
-	ROUTINE_REGISTER_WHEN(multikey_simd_b_##Isa##_##Bytes,                             \
+	ROUTINE_REGISTER_STABLE_WHEN(multikey_simd_b_##Isa##_##Bytes,                      \
 		"multikey_simd with " #Bytes "byte alphabet + prealloc + prefetch ("       \
 		Description ")",                                                        \
 		0, simd_buckets::supported<isa::Isa>())                                  \
 	static void multikey_simd_parallel_##Isa##_##Bytes(unsigned char **strings, size_t n) \
 	{ multikey_simd_parallel<CharT, isa::Isa>(strings, n, 0); }                         \
-	ROUTINE_REGISTER_WHEN(multikey_simd_parallel_##Isa##_##Bytes,                      \
+	ROUTINE_REGISTER_STABLE_WHEN(multikey_simd_parallel_##Isa##_##Bytes,               \
 		"parallel multikey_simd with " #Bytes "byte alphabet (" Description ")",   \
 		1, simd_buckets::supported<isa::Isa>())
 

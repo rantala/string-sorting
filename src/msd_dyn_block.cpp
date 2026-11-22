@@ -189,4 +189,4 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 
 void msd_DB(unsigned char** strings, size_t n)
 { msd_D<1024>(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_DB, "msd_DB")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_DB, "msd_DB")

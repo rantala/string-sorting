@@ -226,6 +226,6 @@ void cradix_rantala(LPPSTR a, UINT n)
 	free((void*)ta);
 	free((void*)tj);
 }
-ROUTINE_REGISTER_SINGLECORE(cradix_rantala,
+ROUTINE_REGISTER_SINGLECORE_STABLE(cradix_rantala,
 		"CRadix by Waihong Ng and Katsuhiko Kakehi,"
 		" with modifications by Tommi Rantala")

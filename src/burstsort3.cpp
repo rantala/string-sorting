@@ -264,11 +264,11 @@ void burstsort3_sampling(unsigned char** strings, size_t n)
 void burstsort3_keys_sampling(unsigned char** strings, size_t n)
 { burst_sort<KeyedString, true>(strings, n); }
 
-ROUTINE_REGISTER_SINGLECORE(burstsort3,
+ROUTINE_REGISTER_SINGLECORE_STABLE(burstsort3,
 	"burstsort3: tagged-slot burst trie, buckets sorted with msd_CE9 (LLM generated)")
-ROUTINE_REGISTER_SINGLECORE(burstsort3_keys,
+ROUTINE_REGISTER_SINGLECORE_STABLE(burstsort3_keys,
 	"burstsort3 with 8 cached string bytes per bucket entry (LLM generated)")
-ROUTINE_REGISTER_SINGLECORE(burstsort3_sampling,
+ROUTINE_REGISTER_SINGLECORE_STABLE(burstsort3_sampling,
 	"burstsort3 with the trie built from a sample first (LLM generated)")
-ROUTINE_REGISTER_SINGLECORE(burstsort3_keys_sampling,
+ROUTINE_REGISTER_SINGLECORE_STABLE(burstsort3_keys_sampling,
 	"burstsort3 with cached string bytes and sampling (LLM generated)")

@@ -206,5 +206,5 @@ void cradix(unsigned char **strings, size_t n)
 {
 	return CRadix(strings, n);
 }
-ROUTINE_REGISTER_SINGLECORE(cradix,
+ROUTINE_REGISTER_SINGLECORE_STABLE(cradix,
 		"CRadix by Waihong Ng and Katsuhiko Kakehi")

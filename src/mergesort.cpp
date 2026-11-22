@@ -101,7 +101,7 @@ void mergesort_2way(unsigned char** strings, size_t n)
 	mergesort_2way(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_SINGLECORE(mergesort_2way, "mergesort_2way")
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_2way, "mergesort_2way")
 
 static void
 mergesort_2way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
@@ -132,7 +132,7 @@ void mergesort_2way_parallel(unsigned char** strings, size_t n)
 	mergesort_2way_parallel(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_MULTICORE(mergesort_2way_parallel,
+ROUTINE_REGISTER_MULTICORE_STABLE(mergesort_2way_parallel,
 		"Parallel mergesort with 2way merger")
 
 /*******************************************************************************
@@ -307,7 +307,7 @@ void mergesort_3way(unsigned char** strings, size_t n)
 	mergesort_3way(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_SINGLECORE(mergesort_3way, "mergesort_3way")
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_3way, "mergesort_3way")
 
 static void
 mergesort_3way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
@@ -342,7 +342,7 @@ void mergesort_3way_parallel(unsigned char** strings, size_t n)
 	mergesort_3way_parallel(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_MULTICORE(mergesort_3way_parallel,
+ROUTINE_REGISTER_MULTICORE_STABLE(mergesort_3way_parallel,
 		"Parallel mergesort with 3way merger")
 
 /*******************************************************************************
@@ -474,7 +474,7 @@ void mergesort_4way(unsigned char** strings, size_t n)
 	mergesort_4way(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_SINGLECORE(mergesort_4way, "mergesort_4way")
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_4way, "mergesort_4way")
 
 void
 mergesort_4way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
@@ -514,5 +514,5 @@ void mergesort_4way_parallel(unsigned char** strings, size_t n)
 	mergesort_4way_parallel(strings, n, tmp);
 	free(tmp);
 }
-ROUTINE_REGISTER_MULTICORE(mergesort_4way_parallel,
+ROUTINE_REGISTER_MULTICORE_STABLE(mergesort_4way_parallel,
 		"Parallel mergesort with 4way merger")

@@ -153,7 +153,7 @@ msd_A(unsigned char** strings, size_t N)
 	for (size_t i=0; i < N; ++i) strings[i] = cache[i].ptr;
 	free(cache);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_A, "msd_A")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A, "msd_A")
 
 void
 msd_A_adaptive(unsigned char** strings, size_t N)
@@ -167,4 +167,4 @@ msd_A_adaptive(unsigned char** strings, size_t N)
 	for (size_t i=0; i < N; ++i) strings[i] = cache[i].ptr;
 	free(cache);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_A_adaptive, "msd_A_adaptive")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_adaptive, "msd_A_adaptive")

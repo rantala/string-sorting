@@ -9,5 +9,5 @@ template void funnelsort<32, buffer_layout_bfs>(
 void funnelsort_32way_bfs(unsigned char** strings, size_t n)
 { funnelsort_Kway<32, buffer_layout_bfs>(strings, n); }
 
-ROUTINE_REGISTER_SINGLECORE(funnelsort_32way_bfs,
+ROUTINE_REGISTER_SINGLECORE_STABLE(funnelsort_32way_bfs,
 		"funnelsort_32way_bfs")

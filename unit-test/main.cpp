@@ -299,7 +299,8 @@ pointer_digest(const std::vector<unsigned char *> &strings)
 
 static void
 add_routine_input(std::vector<routine_input> &inputs, std::string name,
-                  const std::vector<std::string> &strings)
+                  const std::vector<std::string> &strings,
+                  bool reverse_addresses = false)
 {
 	routine_input in;
 	in.name = std::move(name);
@@ -312,6 +313,8 @@ add_routine_input(std::vector<routine_input> &inputs, std::string name,
 	}
 	for (size_t offset : offsets)
 		in.strings.push_back(in.text.data() + offset);
+	if (reverse_addresses)
+		std::reverse(in.strings.begin(), in.strings.end());
 	in.expected = in.strings;
 	std::stable_sort(in.expected.begin(), in.expected.end(),
 	                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
@@ -382,7 +385,10 @@ routine_inputs()
 		std::vector<std::string> v;
 		for (size_t i = 0; i < 100000; ++i)
 			v.push_back(std::string(below(4), 'a'));
-		add_routine_input(inputs, "four values n=100000", v);
+		// Distinct equal strings must retain input order even when
+		// their addresses decrease.
+		add_routine_input(inputs, "four values in reverse address order n=100000",
+		                  v, true);
 	}
 
 	// Already sorted and reverse sorted inputs.
@@ -491,20 +497,20 @@ test_routines(const std::vector<std::string_view> &only = {})
 		assert(std::any_of(routines, routines + routines_cnt,
 		                   [&](auto *r) { return name == r->name; }));
 	for (unsigned i=0; i < routines_cnt; ++i) {
-		const std::string_view name = routines[i]->name;
+		const routine *r = routines[i];
+		const std::string_view name = r->name;
 		if (!only.empty() && std::find(only.begin(), only.end(),
 		                               name) == only.end())
 			continue;
-		const bool stable = name == "powersort_lcp" || name == "powersort_lcp_ovc2";
 		std::cerr << __PRETTY_FUNCTION__
 			<< " [" << name << "] " << std::flush;
 		const auto start = std::chrono::steady_clock::now();
 		for (const auto &in : inputs) {
 			auto actual = in.strings;
-			routines[i]->f(actual.data(), actual.size());
-			const std::string problem = check_routine_output(in, actual, stable);
+			r->f(actual.data(), actual.size());
+			const std::string problem = check_routine_output(in, actual, r->stable);
 			if (!problem.empty())
-				failures.push_back(std::string(routines[i]->name) +
+				failures.push_back(std::string(name) +
 					" on '" + in.name + "': " + problem);
 		}
 		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(

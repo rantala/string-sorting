@@ -12,5 +12,5 @@ template void funnelsort<8, buffer_layout_bfs>(
 void funnelsort_8way_bfs(unsigned char** strings, size_t n)
 { funnelsort_Kway<8, buffer_layout_bfs>(strings, n); }
 
-ROUTINE_REGISTER_SINGLECORE(funnelsort_8way_bfs,
+ROUTINE_REGISTER_SINGLECORE_STABLE(funnelsort_8way_bfs,
 		"funnelsort_8way_bfs")

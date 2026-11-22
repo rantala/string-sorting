@@ -94,7 +94,7 @@ msd_CE0(unsigned char** strings, size_t n, size_t depth)
 
 void msd_CE0(unsigned char** strings, size_t n)
 { msd_CE0(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_CE0, "CE0: baseline")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE0, "CE0: baseline")
 
 void
 msd_CE1(unsigned char** strings, size_t n, size_t depth)
@@ -131,7 +131,7 @@ msd_CE1(unsigned char** strings, size_t n, size_t depth)
 
 void msd_CE1(unsigned char** strings, size_t n)
 { msd_CE1(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_CE1, "CE1: oracle")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE1, "CE1: oracle")
 
 void
 msd_CE2(unsigned char** strings, size_t n, size_t depth)
@@ -170,7 +170,7 @@ msd_CE2(unsigned char** strings, size_t n, size_t depth)
 
 void msd_CE2(unsigned char** strings, size_t n)
 { msd_CE2(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_CE2, "CE2: oracle+loop fission")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE2, "CE2: oracle+loop fission")
 
 void
 msd_CE2_16bit(unsigned char** strings, size_t n, size_t depth)
@@ -248,7 +248,7 @@ msd_CE3(unsigned char** strings, size_t n, size_t depth)
 
 void msd_CE3(unsigned char** strings, size_t n)
 { msd_CE3(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_CE3, "CE3: oracle+loop fission+adaptive")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE3, "CE3: oracle+loop fission+adaptive")
 
 static void
 msd_CE4(unsigned char** strings, size_t n, size_t depth)
@@ -291,7 +291,7 @@ msd_CE4(unsigned char** strings, size_t n, size_t depth)
 
 void msd_CE4(unsigned char** strings, size_t n)
 { msd_CE4(strings, n, 0); }
-ROUTINE_REGISTER_SINGLECORE(msd_CE4, "CE4: oracle+loop fission+adaptive+16bit counter")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE4, "CE4: oracle+loop fission+adaptive+16bit counter")
 
 static void
 msd_CE2_16bit_5(unsigned char** strings, size_t n, size_t depth,
@@ -368,7 +368,7 @@ void msd_CE5(unsigned char** strings, size_t n)
 	free(oracle);
 	free(sorted);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_CE5,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE5,
 	"CE5: oracle+loop fission+adaptive+16bit counter+prealloc")
 
 static void
@@ -426,7 +426,7 @@ void msd_CE6(unsigned char** strings, size_t n)
 	free(oracle);
 	free(sorted);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_CE6,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE6,
 	"CE6: oracle+loop fission+adaptive+16bit counter+prealloc+unroll")
 
 static void
@@ -503,7 +503,7 @@ void msd_CE7(unsigned char** strings, size_t n)
 	free(oracle);
 	free(sorted);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_CE7,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE7,
 	"CE7: oracle+loop fission+adaptive+16bit counter+prealloc+unroll+sortedness")
 
 static void
@@ -591,7 +591,7 @@ void msd_CE8(unsigned char** strings, size_t n)
 	free(oracle);
 	free(sorted);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_CE8,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE8,
 	"CE8: oracle+loop fission+adaptive+16bit counter+prealloc+unroll+sortedness+prefetch")
 
 enum {
@@ -910,5 +910,5 @@ void msd_CE9(unsigned char** strings, size_t n)
 	msd_CE9_scratch scratch;
 	msd_CE9_sort_from(strings, n, 0, scratch);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_CE9,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_CE9,
 	"CE9: cached 8-byte keys+prefix skipping+prefetch+rank sort leaves (LLM generated)")

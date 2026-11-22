@@ -10,6 +10,7 @@
 static inline void
 insertion_sort(unsigned char** strings, int n, size_t depth)
 {
+	if (n <= 1) return;
 	for (unsigned char** i = strings + 1; --n > 0; ++i) {
 		unsigned char** j = i;
 		unsigned char* tmp = *i;

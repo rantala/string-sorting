@@ -85,24 +85,14 @@ inssort_cache_block(Cacheblock<CachedChars>* cache, int n)
 	}
 }
 
-// Fill the cache, but swap the characters in such order that we may load them
-// as integers in little endian machines.
+// Fill the cache with integer keys in lexicographic byte order.
 template <unsigned CachedChars>
 static inline void
 fill_cache(Cacheblock<CachedChars>* cache, size_t N, size_t depth)
 {
-	for (size_t i=0; i < N; ++i) {
-		unsigned si=0, ci=CachedChars-1; //string index, cache index
-		typename Cacheblock<CachedChars>::CacheType ch = 0;
-		while (ci < CachedChars) {
-			const typename Cacheblock<CachedChars>::CacheType c =
-				cache[i].ptr[depth+si];
-			ch |= (c << (ci*8));
-			--ci; ++si;
-			if (is_end(c)) break;
-		}
-		cache[i].cached_bytes = ch;
-	}
+	using Key = typename Cacheblock<CachedChars>::CacheType;
+	for (size_t i=0; i < N; ++i)
+		cache[i].cached_bytes = get_char<Key>(cache[i].ptr, depth);
 }
 
 template <unsigned CachedChars, bool CacheDirty>

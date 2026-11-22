@@ -66,6 +66,7 @@ set(INTERNAL_SRCS
 	src/msd_dyn_vector.cpp
 	src/burstsort.cpp
 	src/burstsort2.cpp
+	src/burstsort3.cpp
 	src/burstsort_mkq.cpp
 	src/multikey_simd.cpp
 	src/multikey_dynamic.cpp

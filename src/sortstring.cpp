@@ -13,8 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <optional>
 #include <ctime>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <dlfcn.h>
@@ -170,45 +171,81 @@ bazename(std::string_view fname)
 	return basename(copy.data());
 }
 
-[[nodiscard]] void *
-alloc_bytes(size_t bytes, int hugetlb)
+struct mapping {
+	void *data;
+	size_t bytes;
+};
+
+size_t
+hugetlb_page_size()
+{
+	FILE *info = std::fopen("/proc/meminfo", "r");
+	if (info) {
+		size_t kib = 0;
+		for (char line[256]; std::fgets(line, sizeof line, info); )
+			if (std::sscanf(line, "Hugepagesize: %zu kB", &kib) == 1)
+				break;
+		std::fclose(info);
+		if (kib != 0 && kib <= std::numeric_limits<size_t>::max() / 1024)
+			return kib * 1024;
+	}
+	std::fprintf(stderr, "ERROR: unable to determine the default HugeTLB page size from /proc/meminfo.\n");
+	std::exit(1);
+}
+
+size_t
+mapping_length(size_t bytes, bool hugetlb)
+{
+	size_t page_size = getpagesize();
+	if (hugetlb) {
+		static const size_t huge_page_size = hugetlb_page_size();
+		page_size = huge_page_size;
+	}
+	const size_t remainder = bytes % page_size;
+	const size_t padding = remainder ? page_size - remainder : 0;
+	if (bytes > std::numeric_limits<size_t>::max() - padding) {
+		std::fprintf(stderr, "ERROR: mapping length overflow.\n");
+		std::exit(1);
+	}
+	return bytes + padding;
+}
+
+[[nodiscard]] mapping
+alloc_bytes(size_t bytes, bool hugetlb, const char *name)
 {
 	int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
 	if (hugetlb)
 		map_flags |= MAP_HUGETLB;
-	void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, map_flags, -1, 0);
+	const size_t length = mapping_length(bytes, hugetlb);
+	void *p = mmap(nullptr, length, PROT_READ | PROT_WRITE, map_flags, -1, 0);
 	if (p == MAP_FAILED) {
-		std::fprintf(stderr,
-			"ERROR: unable to mmap memory for input: %s.\n",
-			std::strerror(errno));
+		const int error = errno;
+		std::fprintf(stderr, "ERROR: unable to mmap %s (%zu bytes%s): %s.\n",
+			name, length, hugetlb ? ", HugeTLB" : "",
+			std::strerror(error));
 		std::exit(1);
 	}
-	return p;
+	return {p, length};
 }
 
-[[nodiscard]] unsigned char *
-alloc_text(size_t bytes)
-{
-	return static_cast<unsigned char *>(alloc_bytes(bytes, opts.hugetlb_text));
-}
-
-[[nodiscard]] unsigned char **
+[[nodiscard]] mapping
 alloc_pointers(size_t num)
 {
-	return static_cast<unsigned char **>(
-		alloc_bytes(num * sizeof(unsigned char *), opts.hugetlb_pointers));
+	if (num > std::numeric_limits<size_t>::max() / sizeof(unsigned char *)) {
+		std::fprintf(stderr, "ERROR: string pointer array size overflow.\n");
+		std::exit(1);
+	}
+	return alloc_bytes(num * sizeof(unsigned char *), opts.hugetlb_pointers, "sortstring-ptrs");
 }
 
-void
-free_text(unsigned char *text, size_t text_len)
+bool
+unmap_input(mapping region, const char *name)
 {
-	munmap(text, text_len);
-}
-
-void
-free_pointers(unsigned char **strings, size_t strings_len)
-{
-	munmap(strings, strings_len);
+	if (munmap(region.data, region.bytes) == 0)
+		return true;
+	std::fprintf(stderr, "ERROR: unable to munmap %s (%zu bytes): %s.\n",
+		name, region.bytes, std::strerror(errno));
+	return false;
 }
 
 [[nodiscard]] off_t
@@ -230,8 +267,8 @@ file_size(int fd)
 	return size;
 }
 
-void
-input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
+mapping
+input_copy(const char *fname, size_t &text_len)
 {
 	int fd = open(fname, O_RDONLY);
 	if (fd == -1) {
@@ -247,7 +284,8 @@ input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
 			fname);
 		std::exit(1);
 	}
-	unsigned char *text = alloc_text(filesize);
+	const auto region = alloc_bytes(filesize, opts.hugetlb_text, "sortstring-text");
+	auto *text = static_cast<unsigned char *>(region.data);
 	const size_t block_size = 128*1024;
 	for (size_t i=0; i < (size_t)filesize; ) {
 		size_t r = (size_t)filesize - i;
@@ -275,14 +313,14 @@ input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
 			fname, std::strerror(errno));
 		std::exit(1);
 	}
-	*text_ = text;
-	*text_len_ = filesize;
+	text_len = filesize;
+	return region;
 }
 
 /* mmap() input data that is in raw format (uses NULL bytes for delimiting
  * strings). */
-void
-input_mmap(const char *fname, unsigned char **text, size_t *text_len)
+mapping
+input_mmap(const char *fname, size_t &text_len)
 {
 	int fd = open(fname, O_RDONLY);
 	if (fd == -1) {
@@ -298,7 +336,8 @@ input_mmap(const char *fname, unsigned char **text, size_t *text_len)
 			fname);
 		std::exit(1);
 	}
-	void *raw = mmap(0, filesize, PROT_READ, MAP_PRIVATE, fd, 0);
+	const size_t length = mapping_length(filesize, false);
+	void *raw = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
 	if (raw == MAP_FAILED) {
 		std::fprintf(stderr,
 			"ERROR: unable to mmap input file '%s': %s.\n",
@@ -311,23 +350,21 @@ input_mmap(const char *fname, unsigned char **text, size_t *text_len)
 			fname, std::strerror(errno));
 		std::exit(1);
 	}
-	*text = static_cast<unsigned char *>(raw);
-	*text_len = filesize;
+	text_len = filesize;
+	return {raw, length};
 }
 
-void
-readbytes(const char *fname, unsigned char **text, size_t *text_len)
+mapping
+readbytes(const char *fname, size_t &text_len)
 {
-	/* mapping file with MAP_HUGETLB does not work. */
 	if (opts.text_raw && !opts.hugetlb_text)
-		return input_mmap(fname, text, text_len);
-	else
-		return input_copy(fname, text, text_len);
+		return input_mmap(fname, text_len);
+	return input_copy(fname, text_len);
 }
 
-void
+mapping
 create_strings_delim(unsigned char *text, size_t text_len, int delim,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
 	size_t strs_cnt = 0;
 	for (size_t i=0; i < text_len; ++i)
@@ -339,7 +376,8 @@ create_strings_delim(unsigned char *text, size_t text_len, int delim,
 			"file.\n");
 		std::exit(1);
 	}
-	unsigned char **strs = alloc_pointers(strs_cnt);
+	const auto region = alloc_pointers(strs_cnt);
+	auto **strs = static_cast<unsigned char **>(region.data);
 	unsigned char *line_start = text;
 	for (size_t j=0, i=0; i < text_len; ++i)
 		if (text[i] == delim) {
@@ -348,31 +386,27 @@ create_strings_delim(unsigned char *text, size_t text_len, int delim,
 			if (delim != '\0')
 				text[i] = '\0';
 		}
-	*strings = strs;
-	*strings_cnt = strs_cnt;
+	strings_cnt = strs_cnt;
+	return region;
 }
 
-void
+mapping
 create_strings(unsigned char *text, size_t text_len,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
-	if (opts.text_raw)
-		return create_strings_delim(text, text_len, '\0',
-				strings, strings_cnt);
-	else
-		return create_strings_delim(text, text_len, '\n',
-				strings, strings_cnt);
+	return create_strings_delim(text, text_len, opts.text_raw ? '\0' : '\n', strings_cnt);
 }
 
-void
+mapping
 create_suffixes(unsigned char *text, size_t text_len,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
-	unsigned char **strs = alloc_pointers(text_len);
+	const auto region = alloc_pointers(text_len);
+	auto **strs = static_cast<unsigned char **>(region.data);
 	for (size_t i=0; i < text_len; ++i)
 		strs[i] = text+i;
-	*strings = strs;
-	*strings_cnt = text_len;
+	strings_cnt = text_len;
+	return region;
 }
 
 void
@@ -842,21 +876,21 @@ int main(int argc, char **argv)
 	std::printf("Input (%s): %s ...\n",
 			opts.text_raw ? "RAW" : "plain",
 			bazename(filename).c_str());
-	unsigned char *text;
-	unsigned char **strings;
 	size_t text_len, strings_len;
-	readbytes(filename, &text, &text_len);
-	if (opts.suffixsorting) {
-		if (log_file)
-			std::fprintf(log_file, "Suffix sorting mode!\n");
-		create_suffixes(text, text_len, &strings, &strings_len);
-	} else {
-		create_strings(text, text_len, &strings, &strings_len);
-	}
+	const auto text_mapping = readbytes(filename, text_len);
+	auto *text = static_cast<unsigned char *>(text_mapping.data);
+	if (opts.suffixsorting && log_file)
+		std::fprintf(log_file, "Suffix sorting mode!\n");
+	const auto pointer_mapping = opts.suffixsorting
+		? create_suffixes(text, text_len, strings_len)
+		: create_strings(text, text_len, strings_len);
+	auto **strings = static_cast<unsigned char **>(pointer_mapping.data);
 	input_information(text, text_len, strings, strings_len);
 	ret = run(opts.r, text, text_len, strings, strings_len);
-	free_text(text, text_len);
-	free_pointers(strings, strings_len);
+	if (!unmap_input(text_mapping, "input text"))
+		ret = 1;
+	if (!unmap_input(pointer_mapping, "string pointer array"))
+		ret = 1;
 	if (log_file) {
 		std::fprintf(log_file, "===DONE===\n");
 		std::fclose(log_file);

@@ -33,8 +33,12 @@ set(MARCH "native" CACHE STRING
 check_include_file(sys/sdt.h HAVE_SYS_SDT_H)
 
 find_package(OpenMP REQUIRED)
+find_package(Threads REQUIRED)
 
 add_compile_options(-Wall -Wextra -march=${MARCH})
+add_compile_options(
+	$<$<COMPILE_LANG_AND_ID:C,GNU>:-frecord-gcc-switches>
+	$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-frecord-gcc-switches>)
 
 string(APPEND CMAKE_C_FLAGS_RELEASE          " -g")
 string(APPEND CMAKE_CXX_FLAGS_RELEASE        " -g")
@@ -62,6 +66,7 @@ set(INTERNAL_SRCS
 	src/msd_dyn_vector.cpp
 	src/burstsort.cpp
 	src/burstsort2.cpp
+	src/burstsort3.cpp
 	src/burstsort_mkq.cpp
 	src/multikey_simd.cpp
 	src/multikey_dynamic.cpp
@@ -74,7 +79,9 @@ set(INTERNAL_SRCS
 	src/mergesort_lcp.cpp
 	src/routines.cpp
 	src/util/timing.cpp
+	src/util/check_result.cpp
 	src/util/cpus_allowed.cpp
+	src/util/simd_buckets.cpp
 	src/util/vmainfo.cpp)
 
 set(EXTERNAL_SRCS
@@ -96,6 +103,15 @@ set(EXTERNAL_SRCS
 
 set_source_files_properties(external/adaptive.c  PROPERTIES COMPILE_FLAGS -Wno-sign-compare)
 set_source_files_properties(external/quicksort.c PROPERTIES COMPILE_FLAGS -Wno-sign-compare)
+
+# Compile this source for baseline x86. The per-function target attributes
+# explicitly select AVX2 code generation for the AVX2 kernels and
+# AVX-512BW for the AVX-512 kernels, independent of the project's -march.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+	set_source_files_properties(src/util/simd_buckets.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
+	set_source_files_properties(src/util/simd_buckets.cpp PROPERTIES COMPILE_OPTIONS -march=i686)
+endif()
 
 add_library(sortstring_internal          OBJECT ${INTERNAL_SRCS})
 add_library(sortstring_internal_unittest OBJECT ${INTERNAL_SRCS})
@@ -127,7 +143,16 @@ if(ENABLE_CLANG_ANALYZER)
 endif()
 
 add_executable(sortstring src/sortstring.cpp ${EXTERNAL_SRCS})
-target_link_libraries(sortstring PRIVATE sortstring_internal rt)
+target_link_libraries(sortstring PRIVATE sortstring_internal rt ${CMAKE_DL_LIBS})
+
+add_executable(test-data-generate src/test-data-generate.cpp)
+
+# Allocation tracker, LD_PRELOAD'd by the benchmark scripts to scope memory
+# accounting to the actual sorting routine. Glibc only.
+add_library(sortalloc SHARED src/sortalloc.c)
+target_link_libraries(sortalloc PRIVATE dl Threads::Threads)
+set_target_properties(sortalloc PROPERTIES
+	C_STANDARD 11 C_STANDARD_REQUIRED YES)
 
 add_executable(unit-test unit-test/main.cpp ${EXTERNAL_SRCS})
 target_link_libraries(unit-test PRIVATE sortstring_internal_unittest rt)
@@ -135,4 +160,7 @@ target_compile_definitions(unit-test PRIVATE UNIT_TEST)
 
 set_target_properties(sortstring unit-test PROPERTIES
 	C_STANDARD 99   C_STANDARD_REQUIRED YES
+	CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+
+set_target_properties(test-data-generate PROPERTIES
 	CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)

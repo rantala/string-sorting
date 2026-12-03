@@ -1,65 +1,100 @@
-/*
- * Copyright 2007-2008,2011,2020 by Tommi Rantala <tt.rantala@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to
- * deal in the Software without restriction, including without limitation the
- * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
- * sell copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
- * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
- * IN THE SOFTWARE.
- */
+// SPDX-License-Identifier: MIT
+// Copyright 2007-2008,2011,2020 by Tommi Rantala <tt.rantala@gmail.com>
 
 #include "timing.h"
 #include "vmainfo.h"
 #include "routines.h"
 #include "cpus_allowed.h"
-#include "util/debug.h"
+#include "util/check_result.h"
 #include "util/sdt.h"
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <libgen.h>
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
 
+enum class page_mode { system_default, thp, hugetlb };
+
+const char *
+page_mode_name(page_mode mode)
+{
+	switch (mode) {
+	case page_mode::thp:     return "thp";
+	case page_mode::hugetlb: return "hugetlb";
+	default:                 return "default";
+	}
+}
+
+bool
+select_page_mode(page_mode &mode, page_mode requested, const char *region)
+{
+	if (mode != page_mode::system_default && mode != requested) {
+		std::fprintf(stderr, "ERROR: --thp-%s and --hugetlb-%s are mutually exclusive.\n",
+			region, region);
+		return false;
+	}
+	mode = requested;
+	return true;
+}
+
 struct {
 	const routine *r          = nullptr;
 	std::string write_filename;
+	std::string json_stats_filename;
+	std::string alloc_stats_filename;
+	std::string input_filename;
 	bool suffixsorting    = false;
 	bool check_result     = false;
-	bool oprofile         = false;
 	bool write            = false;
-	bool xml_stats        = false;
-	bool hugetlb_text     = false;
-	bool hugetlb_pointers = false;
+	page_mode text_pages = page_mode::system_default;
+	page_mode pointer_pages = page_mode::system_default;
 	bool text_raw         = false;
-	int perf_control_fd   = 0;
+	int perf_control_fd   = -1;
+	int perf_ack_fd       = -1;
 } opts;
 
 FILE *log_file;
+
+struct allocation_tracker {
+	using toggle_function = void (*)();
+	using dump_function = int (*)(const char *);
+
+	toggle_function enable;
+	toggle_function disable;
+	dump_function dump;
+
+	explicit operator bool() const { return enable && disable && dump; }
+};
+
+allocation_tracker
+find_allocation_tracker()
+{
+	if (opts.alloc_stats_filename.empty())
+		return {};
+	return {
+		reinterpret_cast<allocation_tracker::toggle_function>(dlsym(RTLD_DEFAULT, "sortalloc_enable")),
+		reinterpret_cast<allocation_tracker::toggle_function>(dlsym(RTLD_DEFAULT, "sortalloc_disable")),
+		reinterpret_cast<allocation_tracker::dump_function>(dlsym(RTLD_DEFAULT, "sortalloc_dump")),
+	};
+}
 
 void
 open_log_file(void)
@@ -76,11 +111,33 @@ open_log_file(void)
 		setlinebuf(log_file);
 }
 
+bool
+parse_perf_control_fds(const char *arg)
+{
+	const char *end = arg + std::strlen(arg);
+	const auto control = std::from_chars(arg, end, opts.perf_control_fd);
+	if (control.ec != std::errc{} || opts.perf_control_fd < 0)
+		return false;
+
+	opts.perf_ack_fd = -1;
+	if (control.ptr == end)
+		return true;
+	if (*control.ptr != ',')
+		return false;
+
+	const auto ack = std::from_chars(control.ptr + 1, end, opts.perf_ack_fd);
+	return ack.ec == std::errc{} && ack.ptr == end && opts.perf_ack_fd >= 0 &&
+	       opts.perf_ack_fd != opts.perf_control_fd;
+}
+
 void
 perf_control_write(int fd, const char *msg)
 {
 	ssize_t len = (ssize_t)std::strlen(msg);
-	ssize_t ret = write(fd, msg, len);
+	ssize_t ret;
+	do {
+		ret = write(fd, msg, len);
+	} while (ret < 0 && errno == EINTR);
 	if (ret != len) {
 		int err = errno;
 		std::fprintf(stderr,
@@ -95,43 +152,39 @@ perf_control_write(int fd, const char *msg)
 }
 
 void
-perf_control_enable(int fd)
+perf_control_command(const char *msg)
 {
-	perf_control_write(fd, "enable\n");
-}
+	perf_control_write(opts.perf_control_fd, msg);
+	if (opts.perf_ack_fd < 0)
+		return;
 
-void
-perf_control_disable(int fd)
-{
-	perf_control_write(fd, "disable\n");
-}
-
-void
-opcontrol_start(void)
-{
-	int ret = std::system("opcontrol --start");
-	if (ret == -1 || WIFEXITED(ret) == 0 || WEXITSTATUS(ret) != 0) {
-		std::fprintf(stderr, "ERROR: opcontrol --start failed.\n");
-		if (log_file)
-			std::fprintf(log_file,
-		             "FATAL: opcontrol --start failed. "
-			     "ret=%d, WIFEXITED=%d, WEXITSTATUS=%d\n",
-			     ret, WIFEXITED(ret), WEXITSTATUS(ret));
+	// Both perf and its workload inherit the pipe ends. Bound the wait
+	// because a missing acknowledgement may never produce EOF.
+	constexpr int ack_timeout_ms = 5000;
+	pollfd ack_fd{opts.perf_ack_fd, POLLIN, 0};
+	int ready;
+	do {
+		ready = poll(&ack_fd, 1, ack_timeout_ms);
+	} while (ready < 0 && errno == EINTR);
+	if (ready == 0) {
+		std::fprintf(stderr, "ERROR: timed out waiting for perf acknowledgement\n");
 		std::exit(1);
 	}
-}
+	if (ready < 0 || !(ack_fd.revents & POLLIN)) {
+		std::fprintf(stderr, "ERROR: unable to read perf acknowledgement fd\n");
+		std::exit(1);
+	}
 
-void
-opcontrol_stop(void)
-{
-	int ret = std::system("opcontrol --stop");
-	if (ret == -1 || WIFEXITED(ret) == 0 || WEXITSTATUS(ret) != 0) {
-		std::fprintf(stderr, "ERROR: opcontrol --stop failed.");
-		if (log_file)
-			std::fprintf(log_file,
-		             "FATAL: opcontrol --stop failed. "
-			     "ret=%d, WIFEXITED=%d, WEXITSTATUS=%d\n",
-			     ret, WIFEXITED(ret), WEXITSTATUS(ret));
+	// perf sends the whole acknowledgement in one write and may include a NUL.
+	constexpr char expected[] = "ack\n";
+	char ack[sizeof expected]{};
+	ssize_t n;
+	do {
+		n = read(opts.perf_ack_fd, ack, sizeof ack);
+	} while (n < 0 && errno == EINTR);
+	if (n < static_cast<ssize_t>(sizeof expected - 1) ||
+	    std::memcmp(ack, expected, sizeof expected) != 0) {
+		std::fprintf(stderr, "ERROR: invalid perf acknowledgement\n");
 		std::exit(1);
 	}
 }
@@ -143,45 +196,91 @@ bazename(std::string_view fname)
 	return basename(copy.data());
 }
 
-[[nodiscard]] void *
-alloc_bytes(size_t bytes, int hugetlb)
+struct mapping {
+	void *data;
+	size_t bytes;
+};
+
+size_t
+hugetlb_page_size()
 {
-	int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
-	if (hugetlb)
-		map_flags |= MAP_HUGETLB;
-	void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, map_flags, -1, 0);
-	if (p == MAP_FAILED) {
-		std::fprintf(stderr,
-			"ERROR: unable to mmap memory for input: %s.\n",
-			std::strerror(errno));
+	FILE *info = std::fopen("/proc/meminfo", "r");
+	if (info) {
+		size_t kib = 0;
+		for (char line[256]; std::fgets(line, sizeof line, info); )
+			if (std::sscanf(line, "Hugepagesize: %zu kB", &kib) == 1)
+				break;
+		std::fclose(info);
+		if (kib != 0 && kib <= std::numeric_limits<size_t>::max() / 1024)
+			return kib * 1024;
+	}
+	std::fprintf(stderr, "ERROR: unable to determine the default HugeTLB page size from /proc/meminfo.\n");
+	std::exit(1);
+}
+
+size_t
+mapping_length(size_t bytes, page_mode mode)
+{
+	size_t page_size = getpagesize();
+	if (mode == page_mode::hugetlb) {
+		static const size_t huge_page_size = hugetlb_page_size();
+		page_size = huge_page_size;
+	}
+	const size_t remainder = bytes % page_size;
+	const size_t padding = remainder ? page_size - remainder : 0;
+	if (bytes > std::numeric_limits<size_t>::max() - padding) {
+		std::fprintf(stderr, "ERROR: mapping length overflow.\n");
 		std::exit(1);
 	}
-	return p;
+	return bytes + padding;
 }
 
-[[nodiscard]] unsigned char *
-alloc_text(size_t bytes)
+[[nodiscard]] mapping
+alloc_bytes(size_t bytes, page_mode mode, const char *name)
 {
-	return static_cast<unsigned char *>(alloc_bytes(bytes, opts.hugetlb_text));
+	int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
+	if (mode == page_mode::hugetlb)
+		map_flags |= MAP_HUGETLB;
+	const size_t length = mapping_length(bytes, mode);
+	void *p = mmap(nullptr, length, PROT_READ | PROT_WRITE, map_flags, -1, 0);
+	if (p == MAP_FAILED) {
+		const int error = errno;
+		std::fprintf(stderr, "ERROR: unable to mmap %s (%zu bytes%s): %s.\n",
+			name, length, mode == page_mode::hugetlb ? ", HugeTLB" : "",
+			std::strerror(error));
+		std::exit(1);
+	}
+#if defined(PR_SET_VMA) && defined(PR_SET_VMA_ANON_NAME)
+	// Keep the anonymous input mappings separate in smaps.
+	if (mode != page_mode::hugetlb)
+		prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, length, name);
+#endif
+	if (mode == page_mode::thp && madvise(p, length, MADV_HUGEPAGE) != 0) {
+		std::fprintf(stderr, "ERROR: MADV_HUGEPAGE failed for %s: %s.\n",
+			name, std::strerror(errno));
+		std::exit(1);
+	}
+	return {p, length};
 }
 
-[[nodiscard]] unsigned char **
+[[nodiscard]] mapping
 alloc_pointers(size_t num)
 {
-	return static_cast<unsigned char **>(
-		alloc_bytes(num * sizeof(unsigned char *), opts.hugetlb_pointers));
+	if (num > std::numeric_limits<size_t>::max() / sizeof(unsigned char *)) {
+		std::fprintf(stderr, "ERROR: string pointer array size overflow.\n");
+		std::exit(1);
+	}
+	return alloc_bytes(num * sizeof(unsigned char *), opts.pointer_pages, "sortstring-ptrs");
 }
 
-void
-free_text(unsigned char *text, size_t text_len)
+bool
+unmap_input(mapping region, const char *name)
 {
-	munmap(text, text_len);
-}
-
-void
-free_pointers(unsigned char **strings, size_t strings_len)
-{
-	munmap(strings, strings_len);
+	if (munmap(region.data, region.bytes) == 0)
+		return true;
+	std::fprintf(stderr, "ERROR: unable to munmap %s (%zu bytes): %s.\n",
+		name, region.bytes, std::strerror(errno));
+	return false;
 }
 
 [[nodiscard]] off_t
@@ -203,8 +302,8 @@ file_size(int fd)
 	return size;
 }
 
-void
-input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
+mapping
+input_copy(const char *fname, size_t &text_len)
 {
 	int fd = open(fname, O_RDONLY);
 	if (fd == -1) {
@@ -220,7 +319,8 @@ input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
 			fname);
 		std::exit(1);
 	}
-	unsigned char *text = alloc_text(filesize);
+	const auto region = alloc_bytes(filesize, opts.text_pages, "sortstring-text");
+	auto *text = static_cast<unsigned char *>(region.data);
 	const size_t block_size = 128*1024;
 	for (size_t i=0; i < (size_t)filesize; ) {
 		size_t r = (size_t)filesize - i;
@@ -248,14 +348,14 @@ input_copy(const char *fname, unsigned char **text_, size_t *text_len_)
 			fname, std::strerror(errno));
 		std::exit(1);
 	}
-	*text_ = text;
-	*text_len_ = filesize;
+	text_len = filesize;
+	return region;
 }
 
 /* mmap() input data that is in raw format (uses NULL bytes for delimiting
  * strings). */
-void
-input_mmap(const char *fname, unsigned char **text, size_t *text_len)
+mapping
+input_mmap(const char *fname, size_t &text_len)
 {
 	int fd = open(fname, O_RDONLY);
 	if (fd == -1) {
@@ -271,7 +371,8 @@ input_mmap(const char *fname, unsigned char **text, size_t *text_len)
 			fname);
 		std::exit(1);
 	}
-	void *raw = mmap(0, filesize, PROT_READ, MAP_PRIVATE, fd, 0);
+	const size_t length = mapping_length(filesize, page_mode::system_default);
+	void *raw = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
 	if (raw == MAP_FAILED) {
 		std::fprintf(stderr,
 			"ERROR: unable to mmap input file '%s': %s.\n",
@@ -284,23 +385,21 @@ input_mmap(const char *fname, unsigned char **text, size_t *text_len)
 			fname, std::strerror(errno));
 		std::exit(1);
 	}
-	*text = static_cast<unsigned char *>(raw);
-	*text_len = filesize;
+	text_len = filesize;
+	return {raw, length};
 }
 
-void
-readbytes(const char *fname, unsigned char **text, size_t *text_len)
+mapping
+readbytes(const char *fname, size_t &text_len)
 {
-	/* mapping file with MAP_HUGETLB does not work. */
-	if (opts.text_raw && !opts.hugetlb_text)
-		return input_mmap(fname, text, text_len);
-	else
-		return input_copy(fname, text, text_len);
+	if (opts.text_raw && opts.text_pages == page_mode::system_default)
+		return input_mmap(fname, text_len);
+	return input_copy(fname, text_len);
 }
 
-void
+mapping
 create_strings_delim(unsigned char *text, size_t text_len, int delim,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
 	size_t strs_cnt = 0;
 	for (size_t i=0; i < text_len; ++i)
@@ -312,7 +411,8 @@ create_strings_delim(unsigned char *text, size_t text_len, int delim,
 			"file.\n");
 		std::exit(1);
 	}
-	unsigned char **strs = alloc_pointers(strs_cnt);
+	const auto region = alloc_pointers(strs_cnt);
+	auto **strs = static_cast<unsigned char **>(region.data);
 	unsigned char *line_start = text;
 	for (size_t j=0, i=0; i < text_len; ++i)
 		if (text[i] == delim) {
@@ -321,31 +421,27 @@ create_strings_delim(unsigned char *text, size_t text_len, int delim,
 			if (delim != '\0')
 				text[i] = '\0';
 		}
-	*strings = strs;
-	*strings_cnt = strs_cnt;
+	strings_cnt = strs_cnt;
+	return region;
 }
 
-void
+mapping
 create_strings(unsigned char *text, size_t text_len,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
-	if (opts.text_raw)
-		return create_strings_delim(text, text_len, '\0',
-				strings, strings_cnt);
-	else
-		return create_strings_delim(text, text_len, '\n',
-				strings, strings_cnt);
+	return create_strings_delim(text, text_len, opts.text_raw ? '\0' : '\n', strings_cnt);
 }
 
-void
+mapping
 create_suffixes(unsigned char *text, size_t text_len,
-		unsigned char ***strings, size_t *strings_cnt)
+		size_t &strings_cnt)
 {
-	unsigned char **strs = alloc_pointers(text_len);
+	const auto region = alloc_pointers(text_len);
+	auto **strs = static_cast<unsigned char **>(region.data);
 	for (size_t i=0; i < text_len; ++i)
 		strs[i] = text+i;
-	*strings = strs;
-	*strings_cnt = text_len;
+	strings_cnt = text_len;
+	return region;
 }
 
 void
@@ -376,19 +472,7 @@ write_result(unsigned char **strings, size_t n)
 }
 
 void
-print_timing_results_xml(void)
-{
-	/*
-	"<event>\n"
-	"  <algorithm num=\""<<algnum<<"\" name=\""<<algname<<"\"/>\n"
-	"  <input fullpath=\""<<filename<<"\" n=\""<<n<<"\"/>\n"
-	"  <time seconds=\""<<time<<"\"/>\n"
-	"</event>";
-	*/
-}
-
-void
-print_timing_results_human(void)
+print_timing_results()
 {
 	std::printf("%10.2f ms : wall-clock\n", gettime_wall_clock());
 	std::printf("%10.2f ms : user\n", gettime_user());
@@ -397,38 +481,137 @@ print_timing_results_human(void)
 	std::printf("%10.2f ms : PROCESS_CPUTIME\n", gettime_process_cputime());
 }
 
-void
-print_timing_results(void)
+std::string
+json_escape(std::string_view s)
 {
-	if (opts.xml_stats)
-		print_timing_results_xml();
-	else
-		print_timing_results_human();
+	std::string out;
+	out.reserve(s.size() + 2);
+	for (unsigned char c : s) {
+		switch (c) {
+		case '"':  out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b";  break;
+		case '\f': out += "\\f";  break;
+		case '\n': out += "\\n";  break;
+		case '\r': out += "\\r";  break;
+		case '\t': out += "\\t";  break;
+		default:
+			if (c < 0x20) {
+				char buf[8];
+				std::snprintf(buf, sizeof buf, "\\u%04x", c);
+				out += buf;
+			} else {
+				out += static_cast<char>(c);
+			}
+		}
+	}
+	return out;
+}
+
+struct input_vmas {
+	vma_snapshot text;
+	vma_snapshot pointers;
+};
+
+std::string
+page_stats_json(page_mode mode, const vma_snapshot &vma)
+{
+	const auto &backing = vma.backing;
+	return std::string("{\"requested\": \"") + page_mode_name(mode) +
+		"\", \"thp_pmd_bytes\": " + (backing ? std::to_string(backing->thp_pmd_bytes) : "null") +
+		", \"hugetlb_bytes\": " + (backing ? std::to_string(backing->hugetlb_bytes) : "null") +
+		"}";
+}
+
+bool
+write_json_stats(size_t n, const input_vmas &vmas)
+{
+	FILE *fp = std::fopen(opts.json_stats_filename.c_str(), "w");
+	if (!fp) {
+		std::fprintf(stderr,
+			"ERROR: --json-stats failed: unable to open '%s' "
+			"for writing: %s\n",
+			opts.json_stats_filename.c_str(), std::strerror(errno));
+		return false;
+	}
+	const int written = std::fprintf(fp,
+		"{\n"
+		"  \"algorithm\": \"%s\",\n"
+		"  \"multicore\": %s,\n"
+		"  \"core_mode\": \"%s\",\n"
+		"  \"input\": \"%s\",\n"
+		"  \"input_path\": \"%s\",\n"
+		"  \"n_strings\": %zu,\n"
+		"  \"memory_pages\": {\n"
+		"    \"text\": %s,\n"
+		"    \"pointers\": %s\n"
+		"  },\n"
+		"  \"wall_ms\": %.6f,\n"
+		"  \"user_ms\": %.6f,\n"
+		"  \"sys_ms\": %.6f,\n"
+		"  \"user_sys_ms\": %.6f,\n"
+		"  \"cputime_ms\": %.6f\n"
+		"}\n",
+		json_escape(opts.r->name).c_str(),
+		opts.r->multicore ? "true" : "false",
+		opts.r->multicore ? "multi" : "single",
+		json_escape(bazename(opts.input_filename)).c_str(),
+		json_escape(opts.input_filename).c_str(),
+		n,
+		page_stats_json(opts.text_pages, vmas.text).c_str(),
+		page_stats_json(opts.pointer_pages, vmas.pointers).c_str(),
+		gettime_wall_clock(),
+		gettime_user(),
+		gettime_sys(),
+		gettime_user_sys(),
+		gettime_process_cputime());
+	const int write_errno = errno;
+	const int closed = std::fclose(fp);
+	if (written < 0 || closed == EOF) {
+		std::fprintf(stderr, "ERROR: unable to write timing stats '%s': %s\n",
+			opts.json_stats_filename.c_str(), std::strerror(written < 0 ? write_errno : errno));
+		return false;
+	}
+	return true;
 }
 
 int
-run(const routine *r, unsigned char **strings, size_t n)
+run(const routine *r, const unsigned char *text, size_t text_len,
+    unsigned char **strings, size_t n, const input_vmas &vmas)
 {
 	int ret = 0;
+	// Record the input for --check before anything is measured.
+	std::optional<result_checker> checker;
+	if (opts.check_result)
+		checker.emplace(text, text_len, strings, n);
+	const auto tracker = find_allocation_tracker();
 	std::puts("Timing ...");
-	if (opts.oprofile)
-		opcontrol_start();
-	if (opts.perf_control_fd > 0)
-		perf_control_enable(opts.perf_control_fd);
+	if (opts.perf_control_fd >= 0)
+		perf_control_command("enable\n");
+	if (tracker)
+		tracker.enable();
 	STAP_PROBE2(sortstring, routine_start, r->name, n);
 	timing_start();
 	r->f(strings, n);
 	timing_stop();
 	STAP_PROBE2(sortstring, routine_done, r->name, n);
-	if (opts.oprofile)
-		opcontrol_stop();
-	if (opts.perf_control_fd > 0)
-		perf_control_disable(opts.perf_control_fd);
+	if (tracker)
+		tracker.disable();
+	if (opts.perf_control_fd >= 0)
+		perf_control_command("disable\n");
 	print_timing_results();
-	if (opts.check_result) {
-		ret = check_result(strings, n);
-		if (ret == 0)
+	if (!opts.json_stats_filename.empty() && !write_json_stats(n, vmas))
+		ret = 1;
+	if (tracker && tracker.dump(opts.alloc_stats_filename.c_str()) != 0)
+		ret = 1;
+	if (checker) {
+		const check_report report = checker->check(strings, n);
+		if (report.ok()) {
 			std::fprintf(stderr, "Check: GOOD\n");
+		} else {
+			print_check_report(stderr, report, strings);
+			ret = 1;
+		}
 	}
 	if (opts.write)
 		write_result(strings, n);
@@ -465,6 +648,21 @@ print_alg_names_and_descs(void)
 }
 
 void
+print_alg_names_json()
+{
+	auto [routines, routines_cnt] = routine_get_all();
+	std::printf("{\n");
+	for (unsigned i = 0; i < routines_cnt; ++i) {
+		std::printf("  \"%s\": {\"description\": \"%s\", \"multicore\": %s}%s\n",
+		            json_escape(routines[i]->name).c_str(),
+		            json_escape(routines[i]->desc).c_str(),
+		            routines[i]->multicore ? "true" : "false",
+		            i + 1 == routines_cnt ? "" : ",");
+	}
+	std::printf("}\n");
+}
+
+void
 print_alg_names(void)
 {
 	auto [routines, routines_cnt] = routine_get_all();
@@ -483,8 +681,7 @@ routine_information(const routine *r)
 }
 
 void
-input_information(unsigned char *text, size_t text_len,
-		unsigned char **strings, size_t strings_len)
+input_information(size_t text_len, size_t strings_len, const input_vmas &vmas)
 {
 	size_t input_mb = text_len / (1024*1024);
 	size_t input_kb = text_len / 1024;
@@ -498,8 +695,8 @@ input_information(unsigned char *text, size_t text_len,
 		std::printf("    size: %zu bytes\n", text_len);
 	std::printf("    strings: %zu\n", strings_len);
 	std::puts("");
-	std::string vma_info_text    = vma_info(text);
-	std::string vma_info_strings = vma_info(strings);
+	const auto &vma_info_text = vmas.text.description;
+	const auto &vma_info_strings = vmas.pointers.description;
 	if (vma_info_text == vma_info_strings) {
 		std::puts("VMA information for text and string pointer arrays:");
 		std::puts(vma_info_text.c_str());
@@ -557,18 +754,17 @@ usage(void)
 	     "Usage: ./sortstring [options] <algorithm> <filename>\n"
 	     "\n"
 	     "Options:\n"
-	     "   --check          : Tries to check output for validity. Might not catch\n"
-	     "                      all errors. Prints a warning when errors found.\n"
-	     "   --perf-ctrl-fd=FD  Use file descriptor to control perf tool.\n"
-	     "                      Enable perf just before sorting algorithm is called,\n"
-	     "                      and disable after returning from the call.\n"
+	     "   --check          : Check that the output is sorted and is a permutation\n"
+	     "                      of the input. Prints a warning for each kind of error\n"
+	     "                      and exits with status 1 if errors are found. Uses one\n"
+	     "                      bit of memory per input byte.\n"
+	     "   --perf-ctrl-fd=FD[,ACK_FD]\n"
+	     "                      Enable perf before sorting and disable it after sorting.\n"
+	     "                      Wait for acknowledgements if ACK_FD is supplied.\n"
 	     "                      See perf --control option.\n"
-	     "   --oprofile       : Executes `oprofile --start' just before calling the\n"
-	     "                      actual sorting algorithm, and `oprofile --stop' after\n"
-	     "                      returning from the call. Can be used to obtain more\n"
-	     "                      accurate statistics with OProfile.\n"
-	     "   -A,--algs        : Prints available algorithm names and descriptions.\n"
-	     "   -L,--alg-names   : Prints available algorithm names, useful for scripts.\n"
+	     "   -A,--algs        : Prints algorithm names and descriptions.\n"
+	     "   --algs-json      : Prints algorithm names and descriptions as JSON.\n"
+	     "   -L,--alg-names   : Prints algorithm names, useful for scripts.\n"
 	     "                      Example:\n"
 	     "                         for N in `./sortstring -L` ; do\n"
 	     "                                   ./sortstring $N input ; done\n"
@@ -576,10 +772,16 @@ usage(void)
 	     "                      Can be _very_ slow.\n"
 	     "   --write          : Writes sorted output to `/tmp/$USERNAME/alg.out'\n"
 	     "   --write=outfile  : Writes sorted output to `outfile'\n"
-	     "   --xml-stats      : Outputs statistics in XML (default: human readable)\n"
-	     "   --hugetlb-text   : Place the input text into huge pages.\n"
-	     "   --hugetlb-ptrs   : Place the string pointer array into huge pages.\n"
-	     "                      HugeTLB requires kernel and hardware support.\n"
+	     "   --json-stats=FILE: Write timing and input page backing to FILE as JSON.\n"
+	     "                      The input filename must be valid UTF-8.\n"
+	     "   --alloc-stats=FILE Write per-sort allocation stats (peak, total, call\n"
+	     "                      counts) to FILE. Requires LD_PRELOAD of\n"
+	     "                      libsortalloc.so; otherwise the option is a no-op.\n"
+	     "   --thp-text       : Copy input text into memory advised for THP.\n"
+	     "   --thp-ptrs       : Advise THP for the string pointer array.\n"
+	     "                      The advice must succeed. The kernel may use base pages.\n"
+	     "   --hugetlb-text   : Require HugeTLB for the input text.\n"
+	     "   --hugetlb-ptrs   : Require HugeTLB for the string pointer array.\n"
 	     "   --raw            : The input file is in raw format: strings are delimited\n"
 	     "                      with NULL bytes instead of newlines.\n"
 	     "\n"
@@ -594,9 +796,9 @@ usage(void)
 	     "   ./sortstring --check --suffix-sorting quicksort ~/testdata/text\n"
 	     "\n"
 	     "   # Perf tool and control file descriptor:\n"
-	     "   mkfifo ctrl && exec 9<>ctrl && rm ctrl"
-	         " && perf stat --delay=-1 --control=fd:9"
-		 " -- taskset -c 0 ./sortstring --perf-ctrl-fd=9 quicksort testfile"
+	     "   mkfifo ctrl ack && exec 9<>ctrl 8<>ack && rm ctrl ack\n"
+	     "   perf stat --delay=-1 --control=fd:9,8"
+	     " -- ./sortstring --perf-ctrl-fd=9,8 quicksort testfile"
 	     "\n");
 }
 
@@ -627,12 +829,15 @@ int main(int argc, char **argv)
 		{"check",          0, 0, 1003},
 		{"suffix-sorting", 0, 0, 1004},
 		{"write",          2, 0, 1005},
-		{"oprofile",       0, 0, 1007},
-		{"xml-stats",      0, 0, 1008},
+		{"json-stats",     1, 0, 1008},
 		{"hugetlb-text",   0, 0, 1009},
 		{"hugetlb-ptrs",   0, 0, 1010},
 		{"raw",            0, 0, 1011},
 		{"perf-ctrl-fd",   1, 0, 1012},
+		{"alloc-stats",    1, 0, 1013},
+		{"algs-json",      0, 0, 1014},
+		{"thp-text",       0, 0, 1015},
+		{"thp-ptrs",       0, 0, 1016},
 		{0,                0, 0, 0}
 	};
 	while (1) {
@@ -660,24 +865,37 @@ int main(int argc, char **argv)
 			if (optarg)
 				opts.write_filename = optarg;
 			break;
-		case 1007:
-			opts.oprofile = true;
-			break;
 		case 1008:
-			opts.xml_stats = true;
+			opts.json_stats_filename = optarg;
 			break;
 		case 1009:
-			opts.hugetlb_text = true;
+		case 1015:
+			if (!select_page_mode(opts.text_pages,
+					c == 1009 ? page_mode::hugetlb : page_mode::thp, "text"))
+				return 1;
 			break;
 		case 1010:
-			opts.hugetlb_pointers = true;
+		case 1016:
+			if (!select_page_mode(opts.pointer_pages,
+					c == 1010 ? page_mode::hugetlb : page_mode::thp, "ptrs"))
+				return 1;
 			break;
 		case 1011:
 			opts.text_raw = true;
 			break;
 		case 1012:
-			opts.perf_control_fd = std::atoi(optarg);
+			if (!parse_perf_control_fds(optarg)) {
+				std::fprintf(stderr,
+					"ERROR: expected --perf-ctrl-fd=FD[,ACK_FD] with distinct descriptors\n");
+				return 1;
+			}
 			break;
+		case 1013:
+			opts.alloc_stats_filename = optarg;
+			break;
+		case 1014:
+			print_alg_names_json();
+			return 0;
 		case '?':
 		default:
 			break;
@@ -708,6 +926,7 @@ int main(int argc, char **argv)
 			"ERROR: please specify input filename.\n");
 		return 1;
 	}
+	opts.input_filename = filename;
 	open_log_file();
 	if (log_file)
 		std::fprintf(log_file, "===START===\n");
@@ -722,21 +941,25 @@ int main(int argc, char **argv)
 	std::printf("Input (%s): %s ...\n",
 			opts.text_raw ? "RAW" : "plain",
 			bazename(filename).c_str());
-	unsigned char *text;
-	unsigned char **strings;
 	size_t text_len, strings_len;
-	readbytes(filename, &text, &text_len);
-	if (opts.suffixsorting) {
-		if (log_file)
-			std::fprintf(log_file, "Suffix sorting mode!\n");
-		create_suffixes(text, text_len, &strings, &strings_len);
-	} else {
-		create_strings(text, text_len, &strings, &strings_len);
-	}
-	input_information(text, text_len, strings, strings_len);
-	ret = run(opts.r, strings, strings_len);
-	free_text(text, text_len);
-	free_pointers(strings, strings_len);
+	const auto text_mapping = readbytes(filename, text_len);
+	auto *text = static_cast<unsigned char *>(text_mapping.data);
+	if (opts.suffixsorting && log_file)
+		std::fprintf(log_file, "Suffix sorting mode!\n");
+	const auto pointer_mapping = opts.suffixsorting
+		? create_suffixes(text, text_len, strings_len)
+		: create_strings(text, text_len, strings_len);
+	auto **strings = static_cast<unsigned char **>(pointer_mapping.data);
+	const input_vmas vmas{
+		vma_info(text, text_mapping.bytes),
+		vma_info(strings, pointer_mapping.bytes),
+	};
+	input_information(text_len, strings_len, vmas);
+	ret = run(opts.r, text, text_len, strings, strings_len, vmas);
+	if (!unmap_input(text_mapping, "input text"))
+		ret = 1;
+	if (!unmap_input(pointer_mapping, "string pointer array"))
+		ret = 1;
 	if (log_file) {
 		std::fprintf(log_file, "===DONE===\n");
 		std::fclose(log_file);

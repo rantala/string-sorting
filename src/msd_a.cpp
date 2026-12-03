@@ -1,24 +1,5 @@
-/*
- * Copyright 2007-2008 by Tommi Rantala <tt.rantala@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to
- * deal in the Software without restriction, including without limitation the
- * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
- * sell copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
- * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
- * IN THE SOFTWARE.
- */
+// SPDX-License-Identifier: MIT
+// Copyright 2007-2008 by Tommi Rantala <tt.rantala@gmail.com>
 
 /*
  * msd_A() is an implementation of the MSD radix sort that maintains a manual
@@ -172,7 +153,7 @@ msd_A(unsigned char** strings, size_t N)
 	for (size_t i=0; i < N; ++i) strings[i] = cache[i].ptr;
 	free(cache);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_A, "msd_A")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A, "msd_A")
 
 void
 msd_A_adaptive(unsigned char** strings, size_t N)
@@ -186,4 +167,4 @@ msd_A_adaptive(unsigned char** strings, size_t N)
 	for (size_t i=0; i < N; ++i) strings[i] = cache[i].ptr;
 	free(cache);
 }
-ROUTINE_REGISTER_SINGLECORE(msd_A_adaptive, "msd_A_adaptive")
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_adaptive, "msd_A_adaptive")

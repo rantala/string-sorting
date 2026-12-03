@@ -1,24 +1,5 @@
-/*
- * Copyright 2007-2008 by Tommi Rantala <tt.rantala@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to
- * deal in the Software without restriction, including without limitation the
- * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
- * sell copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
- * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
- * IN THE SOFTWARE.
- */
+// SPDX-License-Identifier: MIT
+// Copyright 2007-2008 by Tommi Rantala <tt.rantala@gmail.com>
 
 /* Otherwise identical to msd_A, but uses LSD instead of MSD radix sort to sort
  * the buffer. This variant can be seen as a hybrid of MSD and LSD radix sorts.
@@ -223,24 +204,24 @@ void msd_A_lsd_adaptive10(unsigned char** strings, size_t N)
 void msd_A_lsd_adaptive12(unsigned char** strings, size_t N)
 { msd_A_lsd_adaptive<12>(strings, N); }
 
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd4,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd4,
 		"msd_A_lsd with 4byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd6,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd6,
 		"msd_A_lsd with 6byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd8,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd8,
 		"msd_A_lsd with 8byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd10,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd10,
 		"msd_A_lsd with 10byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd12,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd12,
 		"msd_A_lsd with 12byte cache")
 
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd_adaptive4,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd_adaptive4,
 		"msd_A_lsd_adaptive with 4byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd_adaptive6,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd_adaptive6,
 		"msd_A_lsd_adaptive with 6byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd_adaptive8,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd_adaptive8,
 		"msd_A_lsd_adaptive with 8byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd_adaptive10,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd_adaptive10,
 		"msd_A_lsd_adaptive with 10byte cache")
-ROUTINE_REGISTER_SINGLECORE(msd_A_lsd_adaptive12,
+ROUTINE_REGISTER_SINGLECORE_STABLE(msd_A_lsd_adaptive12,
 		"msd_A_lsd_adaptive with 12byte cache")

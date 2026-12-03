@@ -304,17 +304,17 @@ add_routine_input(std::vector<routine_input> &inputs, std::string name,
 {
 	routine_input in;
 	in.name = std::move(name);
-	std::vector<size_t> offsets;
-	for (const auto &s : strings) {
+	std::vector<size_t> offsets(strings.size());
+	for (size_t idx = 0; idx < strings.size(); ++idx) {
+		const size_t i = reverse_addresses ? strings.size() - 1 - idx : idx;
+		const auto &s = strings[i];
 		assert(s.find('\0') == s.npos);
-		offsets.push_back(in.text.size());
+		offsets[i] = in.text.size();
 		in.text.insert(in.text.end(), s.begin(), s.end());
 		in.text.push_back(0);
 	}
 	for (size_t offset : offsets)
 		in.strings.push_back(in.text.data() + offset);
-	if (reverse_addresses)
-		std::reverse(in.strings.begin(), in.strings.end());
 	in.expected = in.strings;
 	std::stable_sort(in.expected.begin(), in.expected.end(),
 	                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
@@ -463,6 +463,31 @@ routine_inputs()
 			v.insert(v.end(), 10, "z");
 		}
 		add_routine_input(inputs, "equal pair, prefix of third run n=33", v);
+	}
+
+	// More than 32,768 strings, enough to burst in both the sampling and the
+	// main pass, share an 80-byte prefix so burst tries probe past the
+	// initial 64-byte window and create a compressed edge. Shorter and
+	// mismatching strings then split it around 8-byte key and 64-byte
+	// window boundaries.
+	{
+		const std::string prefix = random_string(text, 80, 80);
+		std::vector<std::string> v;
+		v.reserve(33800);
+		for (size_t i = 0; i < 33500; ++i)
+			v.push_back(prefix + random_string("ab", 0, 4));
+		for (size_t cut : {0, 1, 2, 6, 7, 8, 9, 10, 14, 15, 16, 17,
+		                   63, 64, 65, 79, 80}) {
+			const std::string head = prefix.substr(0, cut);
+			for (const char *suf : {"", "a", "b", "a"}) {
+				v.push_back(head);
+				v.push_back(head + '\x01' + suf);
+				v.push_back(head + '\xff' + suf);
+			}
+		}
+		add_routine_input(inputs,
+		                  "burst compressed prefix split around 8-byte boundaries",
+		                  v, true);
 	}
 	return inputs;
 }

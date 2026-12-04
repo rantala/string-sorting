@@ -639,7 +639,7 @@ funnelsort(unsigned char** strings, size_t n, unsigned char** restrict tmp)
 {
 	debug() << __func__ << "(), n=" << n << "\n";
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	if (n < K) {

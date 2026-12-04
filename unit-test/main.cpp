@@ -220,6 +220,16 @@ test_insertion_sort()
 		insertion_sort(input.data(), input.size(), 1);
 		assert((input == std::array<unsigned char*, 4>{prefix, lower, first, second}));
 	}
+	{
+		unsigned char short_prefix[] = "1234567";
+		unsigned char prefix[] = "12345678";
+		unsigned char first[] = "12345678\xff";
+		unsigned char second[] = "12345678\xff";
+		unsigned char lower[] = "12345678\x7f";
+		std::array<unsigned char*, 5> input{first, prefix, second, lower, short_prefix};
+		insertion_sort_strcmp(input.data(), input.size());
+		assert((input == std::array<unsigned char*, 5>{short_prefix, prefix, lower, first, second}));
+	}
 }
 
 static void

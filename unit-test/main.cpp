@@ -444,6 +444,25 @@ routine_inputs()
 		add_routine_input(inputs, "short interior key and shared prefix", v, true);
 	}
 
+	// At 2048 keys even a 64-way CE9 funnel has 32 keys per run. Its
+	// endpoint probe reaches the 4096-byte cap, but the interior keys
+	// share only 16 bytes. Equal keys occur in different runs.
+	{
+		const std::string prefix(16, 'x');
+		const std::string long_prefix(4097, 'x');
+		std::vector<std::string> v(2048);
+		for (size_t i = 0; i < v.size(); ++i)
+			v[i] = prefix + (i % 2 ? "a" : "z");
+		v.front() = long_prefix + "z";
+		v.back() = long_prefix + "a";
+		add_routine_input(inputs, "CE9 prefix probe capped at 4096 bytes", v, true);
+
+		// Only the last interior key drops below the 16-byte skip
+		// threshold. It must sort first despite its late input position.
+		v[v.size() - 2] = prefix.substr(0, 15);
+		add_routine_input(inputs, "CE9 last interior key ends at byte 15", v, true);
+	}
+
 	// Every string is a prefix of the longer ones.
 	{
 		std::vector<std::string> v;

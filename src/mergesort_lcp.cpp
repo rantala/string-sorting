@@ -206,7 +206,7 @@ mergesort_lcp_2way(unsigned char** restrict strings_input,
 	assert(n > 0);
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		for (unsigned i=0; i < n-1; ++i)
 			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
 		return SortedInPlace;
@@ -445,7 +445,7 @@ class LcpPowersort {
 			std::reverse(strings + begin, strings + run.end);
 		if (run.end - begin < powersort_min_run) {
 			run.end = begin + std::min(powersort_min_run, n - begin);
-			insertion_sort(strings + begin, run.end - begin, 0);
+			insertion_sort_strcmp(strings + begin, run.end - begin);
 		}
 
 		codes[begin] = make_code(strings[begin], 0);
@@ -545,7 +545,7 @@ public:
 			return;
 		}
 		if (n <= powersort_min_run) {
-			insertion_sort(strings, n, 0);
+			insertion_sort_strcmp(strings, n);
 			return;
 		}
 
@@ -961,7 +961,7 @@ mergesort_lcp_3way(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		for (unsigned i=0; i < n-1; ++i)
 			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
 		return SortedInPlace;
@@ -1091,7 +1091,7 @@ mergesort_lcp_3way_parallel(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		for (unsigned i=0; i < n-1; ++i)
 			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
 		return SortedInPlace;
@@ -1589,7 +1589,7 @@ mergesort_cache_lcp_2way(
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		lcp_input[0] = lcp(strings_input[0], strings_input[1]);
 		cache_input[0] = get_char<CharT>(strings_input[0], 0);
 		for (unsigned i=1; i < n-1; ++i) {
@@ -1826,7 +1826,7 @@ mergesort_lcp_2way_unstable(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		for (unsigned i=0; i < n-1; ++i)
 			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
 		return SortedInPlace;
@@ -1912,7 +1912,7 @@ mergesort_lcp_2way_unstable_parallel(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
+		insertion_sort_strcmp(strings_input, n);
 		for (unsigned i=0; i < n-1; ++i)
 			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
 		return SortedInPlace;

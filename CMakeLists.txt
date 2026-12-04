@@ -58,6 +58,7 @@ set(INTERNAL_SRCS
 	src/funnelsort_dfs_64way.cpp
 	src/funnelsort_dfs_8way.cpp
 	src/funnelsort_ce9.cpp
+	src/funnelsort_batched.cpp
 	src/msd_a.cpp
 	src/msd_a2.cpp
 	src/msd_lsd.cpp

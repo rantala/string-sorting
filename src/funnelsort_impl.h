@@ -267,7 +267,7 @@ static_assert(subtree_size<8,6>::value==0, "sanity check with K=8");
 static_assert(subtree_size<8,7>::value==0, "sanity check with K=8");
 
 template <unsigned K, unsigned I,
-          template <unsigned, unsigned> class BufferLayout> struct fill;
+          template <unsigned, unsigned> class BufferLayout, bool Batch = false> struct fill;
 
 /*
  * Handles the leaves of the merge tree.
@@ -378,12 +378,30 @@ finish2_right:
  * Handles inner nodes in the merge tree.
  */
 
-template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout>
+// Merge from the two current buffers until one needs refilling. Inner nodes
+// may fill their destination first. Write back the counts once per batch.
+template <bool Bounded>
+static inline unsigned char**
+merge_buffer_batch(unsigned char** l, size_t& left, unsigned char** r, size_t& right,
+                   unsigned char** out, unsigned char** end)
+{
+	unsigned char** const lend = l + left;
+	unsigned char** const rend = r + right;
+	do {
+		if (cmp(*l, *r) <= 0) *out++ = *l++;
+		else *out++ = *r++;
+	} while (l != lend && r != rend && (!Bounded || out != end));
+	left = lend - l;
+	right = rend - r;
+	return out;
+}
+
+template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout, bool Batch>
 static inline __attribute__((always_inline))
 void fill_inner(std::array<Stream,K>&, unsigned char**,
                 std::array<size_t,K>&, std::false_type) {}
 
-template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout>
+template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout, bool Batch>
 static inline __attribute__((always_inline))
 void fill_inner(std::array<Stream,K>& restrict streams,
                 unsigned char** restrict buffer,
@@ -394,11 +412,11 @@ void fill_inner(std::array<Stream,K>& restrict streams,
 	size_t need = buffer_size<K,I/2>::value;
 	while (true) {
 		if (buffer_count[2*I]==0) {
-			fill<K,2*I,BufferLayout>()(streams,buffer,buffer_count);
+			fill<K,2*I,BufferLayout,Batch>()(streams,buffer,buffer_count);
 			if (buffer_count[2*I]==0) goto finish_left;
 		}
 		if (buffer_count[2*I+1]==0) {
-			fill<K,2*I+1,BufferLayout>()(streams, buffer,
+			fill<K,2*I+1,BufferLayout,Batch>()(streams, buffer,
 			                             buffer_count);
 			if (buffer_count[2*I+1]==0) goto finish_right;
 		}
@@ -413,17 +431,25 @@ void fill_inner(std::array<Stream,K>& restrict streams,
 			        BufferLayout<K,I/2>::rindex) +
 			(buffer_size<K,I/2>::value - need);
 		debug()<<"L:'"<<*l<<"', R:'"<<*r<<"'\n";
-		if (cmp(*l, *r) <= 0) {
-			*resultbuf = *l;
-			--buffer_count[2*I];
+		if constexpr (Batch) {
+			unsigned char** const end = resultbuf + need;
+			resultbuf = merge_buffer_batch<true>(l, buffer_count[2*I], r,
+				buffer_count[2*I+1], resultbuf, end);
+			need = end - resultbuf;
 		} else {
-			*resultbuf = *r;
-			--buffer_count[2*I+1];
+			if (cmp(*l, *r) <= 0) {
+				*resultbuf = *l;
+				--buffer_count[2*I];
+			} else {
+				*resultbuf = *r;
+				--buffer_count[2*I+1];
+			}
+			--need;
 		}
 		check_input(buffer+(I%2==0?BufferLayout<K,I/2>::lindex:
 		                           BufferLayout<K,I/2>::rindex),
 		            buffer_size<K,I/2>::value-need);
-		if (--need==0) {
+		if (need==0) {
 			debug()<<"Done, buffer filled\n";
 			buffer_count[I] = buffer_size<K,I/2>::value;
 			return;
@@ -433,7 +459,7 @@ finish_left:
 	debug()<<"left stream drained\n";
 	while (true) {
 		if (buffer_count[2*I+1]==0) {
-			fill<K,2*I+1,BufferLayout>()(streams, buffer,
+			fill<K,2*I+1,BufferLayout,Batch>()(streams, buffer,
 			                             buffer_count);
 			if (buffer_count[2*I+1]==0) {
 				debug()<<"both streams prematurely drained\n";
@@ -473,7 +499,7 @@ finish_right:
 	debug()<<"right stream drained\n";
 	while (true) {
 		if (buffer_count[2*I]==0) {
-			fill<K,2*I,BufferLayout>()(streams,buffer,buffer_count);
+			fill<K,2*I,BufferLayout,Batch>()(streams,buffer,buffer_count);
 			if (buffer_count[2*I]==0) {
 				debug()<<"both streams prematurely drained\n";
 				unsigned char** begin = buffer +
@@ -515,7 +541,7 @@ finish_right:
  * Handles the root of the merge tree.
  */
 
-template <unsigned K, template <unsigned, unsigned> class BufferLayout>
+template <unsigned K, template <unsigned, unsigned> class BufferLayout, bool Batch = false>
 static inline __attribute__((always_inline))
 void fill_root(std::array<Stream,K>& restrict streams,
                unsigned char** restrict result,
@@ -525,11 +551,11 @@ void fill_root(std::array<Stream,K>& restrict streams,
 	debug() << __func__ << ", root\n"; debug_indent;
 	while (true) {
 		if (buffer_count[2]==0) {
-			fill<K,2,BufferLayout>()(streams, buffer, buffer_count);
+			fill<K,2,BufferLayout,Batch>()(streams, buffer, buffer_count);
 			if (buffer_count[2]==0) { goto finish_left; }
 		}
 		if (buffer_count[3]==0) {
-			fill<K,3,BufferLayout>()(streams, buffer, buffer_count);
+			fill<K,3,BufferLayout,Batch>()(streams, buffer, buffer_count);
 			if (buffer_count[3]==0) { goto finish_right; }
 		}
 		const size_t lcount = buffer_count[2];
@@ -539,7 +565,10 @@ void fill_root(std::array<Stream,K>& restrict streams,
 		unsigned char** r = buffer + BufferLayout<K,1>::rindex +
 			(buffer_size<K,1>::value - rcount);
 		debug()<<"L:'"<<*l<<"', R:'"<<*r<<"'\n";
-		if (cmp(*l, *r) <= 0) {
+		if constexpr (Batch) {
+			result = merge_buffer_batch<false>(l, buffer_count[2], r,
+				buffer_count[3], result, nullptr);
+		} else if (cmp(*l, *r) <= 0) {
 			*(result++) = *l;
 			--buffer_count[2];
 		} else {
@@ -559,7 +588,7 @@ finish_left:
 		std::copy(begin, begin+num, result);
 		result += num;
 		buffer_count[3] = 0;
-		fill<K,3,BufferLayout>()(streams, buffer, buffer_count);
+		fill<K,3,BufferLayout,Batch>()(streams, buffer, buffer_count);
 	}
 	assert(0);
 finish_right:
@@ -573,21 +602,21 @@ finish_right:
 		std::copy(begin, begin+num, result);
 		result += num;
 		buffer_count[2] = 0;
-		fill<K,2,BufferLayout>()(streams, buffer, buffer_count);
+		fill<K,2,BufferLayout,Batch>()(streams, buffer, buffer_count);
 	}
 	assert(0);
 }
 
 // Choose the correct algorithm based on our location in the merge tree.
 // We need to use integral_constant<> in order to avoid choking the compiler.
-template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout>
+template <unsigned K,unsigned I,template <unsigned,unsigned> class BufferLayout, bool Batch>
 struct fill
 {
 	void operator()(std::array<Stream,K>& restrict streams,
 	                unsigned char** restrict buffer,
 	                std::array<size_t,K>& restrict buffer_count) const
 	{
-		fill_inner<K,I,BufferLayout>(streams, buffer, buffer_count,
+		fill_inner<K,I,BufferLayout,Batch>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>1 && I<K/2)>());
 		fill_leaf<K,I,BufferLayout>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>=K/2 && I<K)>());
@@ -607,7 +636,7 @@ struct fill<8,I,BufferLayout>
 	                std::array<size_t,K>& restrict buffer_count) const
 	                __attribute__((always_inline))
 	{
-		fill_inner<K,I,BufferLayout>(streams, buffer, buffer_count,
+		fill_inner<K,I,BufferLayout,false>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>1 && I<K/2)>());
 		fill_leaf<K,I,BufferLayout>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>=K/2 && I<K)>());
@@ -622,7 +651,7 @@ struct fill<16,I,BufferLayout>
 	                std::array<size_t,K>& restrict buffer_count) const
 	                __attribute__((always_inline))
 	{
-		fill_inner<K,I,BufferLayout>(streams, buffer, buffer_count,
+		fill_inner<K,I,BufferLayout,false>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>1 && I<K/2)>());
 		fill_leaf<K,I,BufferLayout>(streams, buffer, buffer_count,
 		    typename std::integral_constant<bool, (I>=K/2 && I<K)>());
@@ -633,7 +662,7 @@ struct fill<16,I,BufferLayout>
 // Funnelsort recursion. Approximate the theoretical funnel size scheme by
 // splitting the input into K streams, and using a fixed size K-merger.
 // Then use K/4 or K/2 on the next level of recursion.
-template <unsigned K, template <unsigned, unsigned> class BufferLayout>
+template <unsigned K, template <unsigned, unsigned> class BufferLayout, bool Batch = false>
 void
 funnelsort(unsigned char** strings, size_t n, unsigned char** restrict tmp)
 {
@@ -642,10 +671,13 @@ funnelsort(unsigned char** strings, size_t n, unsigned char** restrict tmp)
 		insertion_sort_strcmp(strings, n);
 		return;
 	}
+	constexpr unsigned child_k = K > 16 ? K / 4 : K / 2;
+	// Both paths use the existing four-way mergesort specialization.
+	constexpr bool batch_children = Batch && child_k > 4;
 	if (n < K) {
 		/* Too few strings for K non-empty streams: the root merge
 		 * expects every stream to hold at least one string. */
-		funnelsort<(K>16?K/4:K/2),BufferLayout>(strings, n, tmp);
+		funnelsort<child_k,BufferLayout,batch_children>(strings, n, tmp);
 		return;
 	}
 	size_t splitter = n/K;
@@ -659,14 +691,14 @@ funnelsort(unsigned char** strings, size_t n, unsigned char** restrict tmp)
 	streams[K-1].stream = streams[K-2].stream + splitter;
 	streams[K-1].n      = n - (K-1)*splitter;
 	for (unsigned i=0; i < K; ++i) {
-		funnelsort<(K>16?K/4:K/2),BufferLayout>(streams[i].stream,
+		funnelsort<child_k,BufferLayout,batch_children>(streams[i].stream,
 		                                        streams[i].n, tmp);
 		check_input(streams[i].stream, streams[i].n);
 	}
 	std::array<unsigned char*, buffer_total_size<K>::value> buffers;
 	std::array<size_t, K> buffer_count;
 	buffer_count.fill(0);
-	fill_root<K,BufferLayout>(streams,tmp,buffers.data(),buffer_count);
+	fill_root<K,BufferLayout,Batch>(streams,tmp,buffers.data(),buffer_count);
 	(void) memcpy(strings, tmp, n*sizeof(unsigned char*));
 	check_input(strings, n);
 }
@@ -694,14 +726,14 @@ FUNNELSORT_EXTERN(64,  buffer_layout_dfs)
 FUNNELSORT_EXTERN(128, buffer_layout_dfs)
 #undef FUNNELSORT_EXTERN
 
-template <unsigned K, template <unsigned, unsigned> class BufferLayout>
+template <unsigned K, template <unsigned, unsigned> class BufferLayout, bool Batch = false>
 void funnelsort_Kway(unsigned char** strings, size_t n)
 {
 	if (n == 0) return;
 	unsigned char** tmp = static_cast<unsigned char**>(
 			malloc(n*sizeof(unsigned char*)));
 	if (!tmp) abort();
-	funnelsort<K, BufferLayout>(strings, n, tmp);
+	funnelsort<K, BufferLayout, Batch>(strings, n, tmp);
 	free(tmp);
 }
 

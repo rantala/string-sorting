@@ -432,6 +432,18 @@ routine_inputs()
 		add_routine_input(inputs, "uneven runs with long common prefixes n=5000", v);
 	}
 
+	// The shortest prefix occurs inside an input run. Sorting suffix pointers
+	// must still return the original, stably ordered pointers for all ties.
+	{
+		const std::string prefix(65, 'x');
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 4097; ++i)
+			v.push_back(prefix + (i % 3 ? "\xff" : "\x7f"));
+		v[v.size() / 4] = prefix.substr(0, 23) + "y";
+		v[v.size() / 2] = prefix.substr(0, 17);
+		add_routine_input(inputs, "short interior key and shared prefix", v, true);
+	}
+
 	// Every string is a prefix of the longer ones.
 	{
 		std::vector<std::string> v;

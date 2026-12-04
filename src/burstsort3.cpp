@@ -25,6 +25,7 @@
 
 #include "routine.h"
 #include "msd_ce9.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -37,6 +38,7 @@ constexpr uint32_t BURST_THRESHOLD = 32768;
 constexpr size_t SAMPLE_STRIDE = 65; // odd stride avoids power-of-2 aliasing
 constexpr size_t SAMPLE_MAX_NODES = 4096; // ~16 MiB of nodes
 constexpr uint32_t BURST_PREFETCH = 64;
+constexpr size_t PREFIX_SIMD_MIN = 96;
 
 // A bucket entry of the _keys variants.
 struct KeyedString {
@@ -91,13 +93,31 @@ lcp_nonzero(const unsigned char* a, const unsigned char* b, size_t limit)
 	return m;
 }
 
+// Skip complete matching windows. On a mismatch the caller finds the exact
+// byte in the last window. Bound the probe since s may terminate early.
+[[gnu::noinline]] size_t
+skip_equal_windows(const unsigned char* s, const unsigned char* pfx, size_t skip)
+{
+	size_t m = 0;
+	do {
+		const size_t window = std::min<size_t>(skip - m, 256);
+		const auto* nul = static_cast<const unsigned char*>(
+			std::memchr(s + m, 0, window));
+		const size_t n = nul ? size_t(nul - (s + m)) : window;
+		if (std::memcmp(s + m, pfx + m, n)) break;
+		m += n;
+		if (nul) break;
+	} while (skip - m >= PREFIX_SIMD_MIN);
+	return m;
+}
+
 // Matches s against pfx[0..skip-1], where pfx[0..skip-1] contains no NUL bytes.
 // Returns the first mismatching offset, or skip if all bytes match. Never reads
 // past the terminating NUL of s.
 inline size_t
 match_prefix(const unsigned char* s, const unsigned char* pfx, size_t skip)
 {
-	size_t m = 0;
+	size_t m = skip >= PREFIX_SIMD_MIN ? skip_equal_windows(s, pfx, skip) : 0;
 	for (; m + 4 <= skip; m += 4) {
 		if (s[m] != pfx[m]) return m;
 		if (s[m + 1] != pfx[m + 1]) return m + 1;

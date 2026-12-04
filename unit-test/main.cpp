@@ -489,6 +489,36 @@ routine_inputs()
 		                  "burst compressed prefix split around 8-byte boundaries",
 		                  v, true);
 	}
+
+	// More than 32,768 strings, enough to burst in both the sampling and the
+	// main pass, share a 400-byte prefix so burstsort3 creates a multi-window
+	// compressed edge. Descending cuts then exercise skip_equal_windows()
+	// across the 256- and 96-byte thresholds, with both early NUL and non-NUL
+	// mismatches.
+	{
+		const std::string prefix = random_string(text, 400, 400);
+		std::vector<std::string> v;
+		v.reserve(34000);
+		for (size_t i = 0; i < 33500; ++i)
+			v.push_back(prefix + random_string("ab", 0, 4));
+		for (size_t cut : {400, 399, 360, 257, 256, 255, 97, 96, 95,
+		                   65, 64, 63, 17, 16, 15, 14, 10, 9, 8, 7, 6,
+		                   2, 1, 0}) {
+			const std::string head = prefix.substr(0, cut);
+			for (const char *suf : {"", "a", "b", "a"}) {
+				if (cut & 1) {
+					v.push_back(head);
+					v.push_back(head + '\x01' + suf);
+				} else {
+					v.push_back(head + '\x01' + suf);
+					v.push_back(head);
+				}
+				v.push_back(head + '\xff' + suf);
+			}
+		}
+		add_routine_input(inputs, "400-byte compressed prefix split at window boundaries",
+		                  v, true);
+	}
 	return inputs;
 }
 

@@ -81,7 +81,7 @@ static void
 mergesort_2way(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/2;
@@ -107,7 +107,7 @@ static void
 mergesort_2way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/2;
@@ -285,7 +285,7 @@ mergesort_3way(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/3, split1 = (2*n)/3;
@@ -314,7 +314,7 @@ mergesort_3way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/3, split1 = (2*n)/3;
@@ -448,7 +448,7 @@ mergesort_4way(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/4,
@@ -481,7 +481,7 @@ mergesort_4way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
 	if (n < 32) {
-		insertion_sort(strings, n, 0);
+		insertion_sort_strcmp(strings, n);
 		return;
 	}
 	const size_t split0 = n/4,

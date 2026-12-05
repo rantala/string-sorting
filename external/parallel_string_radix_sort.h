@@ -359,7 +359,7 @@ void ParallelStringRadixSort<StringType>
   }
 
   for (size_t i = 0; i < n; ++i) {
-    std::swap(dst[cnt[let[i]]++], src[i]);
+    dst[cnt[let[i]]++] = std::move(src[i]);
   }
 
   if (flip == false) {

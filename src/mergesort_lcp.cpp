@@ -1353,16 +1353,14 @@ merge_cache_lcp_2way(
 				}
 				*result++ = *from0++;
 				if (OutputLCP) *cache_result++ = cache0;
-				lcp0 = *lcp_input0++;
 				lcp1 = l;
-				cache0 = *cache_input0++;
 			} else {
 				*result++ = *from0++;
 				if (OutputLCP) *cache_result++ = cache0;
-				lcp0 = *lcp_input0++;
-				cache0 = *cache_input0++;
 			}
 			if (--n0 == 0) goto finish0;
+			lcp0 = *lcp_input0++;
+			cache0 = *cache_input0++;
 		} else if (cache0 > cache1) {
 			assert(cmp(*from0, *from1) > 0);
 			if (sizeof(CharT) > 1) {
@@ -1373,15 +1371,13 @@ merge_cache_lcp_2way(
 				*result++ = *from1++;
 				if (OutputLCP) *cache_result++ = cache1;
 				lcp0 = l;
-				lcp1 = *lcp_input1++;
-				cache1 = *cache_input1++;
 			} else {
 				*result++ = *from1++;
 				if (OutputLCP) *cache_result++ = cache1;
-				lcp1 = *lcp_input1++;
-				cache1 = *cache_input1++;
 			}
 			if (--n1 == 0) goto finish1;
+			lcp1 = *lcp_input1++;
+			cache1 = *cache_input1++;
 		} else {
 			if (is_end(cache0)) {
 				assert(cmp(*from0, *from1) == 0);
@@ -1389,18 +1385,16 @@ merge_cache_lcp_2way(
 					const int l = lcp(cache0, cache1);
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = l;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 				} else {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 				}
 				if (--n0 == 0) goto finish0;
+				lcp0 = *lcp_input0++;
+				cache0 = *cache_input0++;
 			} else {
 				stat_cache_useless();
 				int cmp01; lcp_t lcp01;
@@ -1408,27 +1402,27 @@ merge_cache_lcp_2way(
 				if (cmp01 < 0) {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = lcp01;
-					cache0 = *cache_input0++;
 					cache1 = get_char<CharT>(*from1, lcp01);
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else if (cmp01 == 0) {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = lcp01;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else {
 					*result++ = *from1++;
 					if (OutputLCP) *cache_result++ = cache1;
 					lcp0 = lcp01;
-					lcp1 = *lcp_input1++;
 					cache0 = get_char<CharT>(*from0, lcp01);
-					cache1 = *cache_input1++;
 					if (--n1 == 0) goto finish1;
+					lcp1 = *lcp_input1++;
+					cache1 = *cache_input1++;
 				}
 			}
 		}
@@ -1450,18 +1444,18 @@ merge_cache_lcp_2way(
 			*result++ = *from0++;
 			if (OutputLCP) *lcp_result++ = lcp0;
 			if (OutputLCP) *cache_result++ = cache0;
+			if (--n0 == 0) goto finish0;
 			lcp0 = *lcp_input0++;
 			cache0 = *cache_input0++;
-			if (--n0 == 0) goto finish0;
 		} else if (lcp0 < lcp1) {
 			debug() << "\tlcp0 < lcp1\n";
 			assert(cmp(*from0, *from1) > 0);
 			*result++ = *from1++;
 			if (OutputLCP) *lcp_result++ = lcp1;
 			if (OutputLCP) *cache_result++ = cache1;
+			if (--n1 == 0) goto finish1;
 			lcp1 = *lcp_input1++;
 			cache1 = *cache_input1++;
-			if (--n1 == 0) goto finish1;
 		} else {
 			debug() << "\tlcp0 == lcp1\n";
 			stat_try_cache();
@@ -1481,9 +1475,9 @@ merge_cache_lcp_2way(
 				*result++ = *from0++;
 				if (OutputLCP) *lcp_result++ = lcp0;
 				if (OutputLCP) *cache_result++ = cache0;
+				if (--n0 == 0) goto finish0;
 				lcp0 = *lcp_input0++;
 				cache0 = *cache_input0++;
-				if (--n0 == 0) goto finish0;
 			} else if (cache0 > cache1) {
 				debug() << "\t\tcache0 > cache1\n";
 				assert(cmp(*from0, *from1) > 0);
@@ -1497,9 +1491,9 @@ merge_cache_lcp_2way(
 				*result++ = *from1++;
 				if (OutputLCP) *lcp_result++ = lcp1;
 				if (OutputLCP) *cache_result++ = cache1;
+				if (--n1 == 0) goto finish1;
 				lcp1 = *lcp_input1++;
 				cache1 = *cache_input1++;
-				if (--n1 == 0) goto finish1;
 			} else {
 				debug() << "\t\tcache0 == cache1\n";
 				if (is_end(cache0)) {
@@ -1508,18 +1502,16 @@ merge_cache_lcp_2way(
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 += lcp(cache0, cache1);
-						cache0 = *cache_input0++;
 						cache1 = 0;
 					} else {
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
-						cache0 = *cache_input0++;
 					}
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else {
 					stat_cache_useless();
 					int cmp01; lcp_t lcp01;
@@ -1528,29 +1520,29 @@ merge_cache_lcp_2way(
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 = lcp01;
-						cache0 = *cache_input0++;
 						cache1 = get_char<CharT>(*from1, lcp01);
 						if (--n0 == 0) goto finish0;
+						lcp0 = *lcp_input0++;
+						cache0 = *cache_input0++;
 					} else if (cmp01 == 0) {
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 = lcp01;
-						cache0 = *cache_input0++;
 						cache1 = 0;
 						if (--n0 == 0) goto finish0;
+						lcp0 = *lcp_input0++;
+						cache0 = *cache_input0++;
 					} else {
 						*result++ = *from1++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
 						lcp0 = lcp01;
-						lcp1 = *lcp_input1++;
 						cache0 = get_char<CharT>(*from0, lcp01);
-						cache1 = *cache_input1++;
 						if (--n1 == 0) goto finish1;
+						lcp1 = *lcp_input1++;
+						cache1 = *cache_input1++;
 					}
 				}
 			}
@@ -1562,8 +1554,8 @@ finish0:
 	if (OutputLCP) *lcp_result++ = lcp1;
 	if (OutputLCP) *cache_result++ = cache1;
 	std::copy(from1, from1+n1, result);
-	if (OutputLCP) std::copy(lcp_input1, lcp_input1+n1, lcp_result);
-	if (OutputLCP) std::copy(cache_input1, cache_input1+n1, cache_result);
+	if (OutputLCP) std::copy(lcp_input1, lcp_input1+n1-1, lcp_result);
+	if (OutputLCP) std::copy(cache_input1, cache_input1+n1-1, cache_result);
 	debug() << '~' << __func__ << '\n';
 	return;
 finish1:
@@ -1572,8 +1564,8 @@ finish1:
 	if (OutputLCP) *lcp_result++ = lcp0;
 	if (OutputLCP) *cache_result++ = cache0;
 	std::copy(from0, from0+n0, result);
-	if (OutputLCP) std::copy(lcp_input0, lcp_input0+n0, lcp_result);
-	if (OutputLCP) std::copy(cache_input0, cache_input0+n0, cache_result);
+	if (OutputLCP) std::copy(lcp_input0, lcp_input0+n0-1, lcp_result);
+	if (OutputLCP) std::copy(cache_input0, cache_input0+n0-1, cache_result);
 	debug() << '~' << __func__ << '\n';
 	return;
 }

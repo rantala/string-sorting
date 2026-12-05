@@ -40,6 +40,7 @@
  */
 
 #include "routine.h"
+#include "util/asan.h"
 #include "util/debug.h"
 #include "util/parallel_sort.h"
 #include "util/insertion_sort.h"
@@ -1632,19 +1633,29 @@ mergesort_cache_lcp_2way(
 		}
 	}
 	assert(m0 == m1);
+	// A run of k strings has only k-1 LCPs, so the last LCP slot of each
+	// run and of the output holds no entry. Report a merge that touches
+	// one under AddressSanitizer.
+	lcp_t* const unused_lcp[] = {
+		(m0 == SortedInPlace ? lcp_input : lcp_output) + split0-1,
+		lcp_input + n-1, lcp_output + n-1 };
+	for (lcp_t* p : unused_lcp) asan_poison_object(p);
+	MergeResult m;
 	if (m0 == SortedInPlace) {
 		merge_cache_lcp_2way<OutputLCP>(
 			strings_input, lcp_input, cache_input, split0,
 			strings_input+split0, lcp_input+split0, cache_input+split0, n-split0,
 			strings_output, lcp_output, cache_output);
-		return SortedInTemp;
+		m = SortedInTemp;
 	} else {
 		merge_cache_lcp_2way<OutputLCP>(
 			strings_output, lcp_output, cache_output, split0,
 			strings_output+split0, lcp_output+split0, cache_output+split0, n-split0,
 			strings_input, lcp_input, cache_input);
-		return SortedInPlace;
+		m = SortedInPlace;
 	}
+	for (lcp_t* p : unused_lcp) asan_unpoison_object(p);
+	return m;
 }
 
 template <typename CharT>

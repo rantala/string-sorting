@@ -436,10 +436,12 @@ routine_inputs()
 
 	// The shortest prefix occurs inside an input run. Sorting suffix pointers
 	// must still return the original, stably ordered pointers for all ties.
+	// Leave 8193 full-length keys so burstsortA reaches its 8192-key burst
+	// threshold and then inserts another key beyond the 255th byte offset.
 	{
-		const std::string prefix(65, 'x');
+		const std::string prefix(256, 'x');
 		std::vector<std::string> v;
-		for (size_t i = 0; i < 4097; ++i)
+		for (size_t i = 0; i < 8195; ++i)
 			v.push_back(prefix + (i % 3 ? "\xff" : "\x7f"));
 		v[v.size() / 4] = prefix.substr(0, 23) + "y";
 		v[v.size() / 2] = prefix.substr(0, 17);

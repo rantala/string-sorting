@@ -1693,15 +1693,12 @@ void mergesort_cache2_lcp_2way(unsigned char** strings, size_t n)
 void mergesort_cache4_lcp_2way(unsigned char** strings, size_t n)
 { mergesort_cache_lcp_2way<uint32_t>(strings, n); }
 
-/* Disabled due to memory errors reported by valgrind. */
-/*
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache1_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache1_lcp_2way,
 		"LCP mergesort with 2way merger and 1byte cache")
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache2_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache2_lcp_2way,
 		"LCP mergesort with 2way merger and 2byte cache")
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache4_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache4_lcp_2way,
 		"LCP mergesort with 2way merger and 4byte cache")
-*/
 
 /*******************************************************************************
  *

@@ -1589,13 +1589,12 @@ mergesort_cache_lcp_2way(
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
 		insertion_sort_strcmp(strings_input, n);
-		lcp_input[0] = lcp(strings_input[0], strings_input[1]);
+		// A single string has no LCP entry, only its first character.
 		cache_input[0] = get_char<CharT>(strings_input[0], 0);
-		for (unsigned i=1; i < n-1; ++i) {
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
+		for (size_t i=1; i < n; ++i) {
+			lcp_input[i-1] = lcp(strings_input[i-1], strings_input[i]);
 			cache_input[i] = get_char<CharT>(strings_input[i], lcp_input[i-1]);
 		}
-		cache_input[n-1] = get_char<CharT>(strings_input[n-1], lcp_input[n-2]);
 		check_input(strings_input, lcp_input, cache_input, n);
 		return SortedInPlace;
 	}

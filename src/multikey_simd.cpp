@@ -21,11 +21,14 @@
 #include "util/insertion_sort.h"
 #include "util/get_char.h"
 #include "util/median.h"
+#include "util/parallel_sort.h"
 #include "util/simd_buckets.h"
 #include <inttypes.h>
 #include <iostream>
 #include <cassert>
 #include <array>
+#include <cstring>
+#include <vector>
 #include <xmmintrin.h>
 
 template <bool Prefetch>
@@ -71,7 +74,7 @@ calculate_bucketsizes_sse(
 		tmp1 = _mm_and_si128(tmp1, Mask1);
 		__m128i tmp2 = _mm_cmpgt_epi8(d00, Pivot);
 		tmp2 = _mm_and_si128(tmp2, Mask2);
-		_mm_store_si128(reinterpret_cast<__m128i*>(oracle+i),
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(oracle+i),
 				_mm_or_si128(tmp1, tmp2));
 	}
 }
@@ -144,7 +147,7 @@ calculate_bucketsizes_sse(
 		tmp3 = _mm_and_si128(tmp3, Mask1);
 		__m128i tmp4 = _mm_cmpgt_epi16(d01, Pivot);
 		tmp4 = _mm_and_si128(tmp4, Mask2);
-		_mm_store_si128(reinterpret_cast<__m128i*>(oracle+i),
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(oracle+i),
 				_mm_or_si128(
 					_mm_or_si128(tmp1, tmp2),
 					_mm_slli_epi64(
@@ -237,7 +240,7 @@ calculate_bucketsizes_sse(
 		tmp3 = _mm_slli_epi64(_mm_or_si128(tmp3, tmp4), 8 );
 		tmp5 = _mm_slli_epi64(_mm_or_si128(tmp5, tmp6), 16);
 		tmp7 = _mm_slli_epi64(_mm_or_si128(tmp7, tmp8), 24);
-		_mm_store_si128(reinterpret_cast<__m128i*>(oracle+i),
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(oracle+i),
 				_mm_or_si128(_mm_or_si128(tmp1, tmp3),
 				             _mm_or_si128(tmp5, tmp7))
 			       );
@@ -398,71 +401,177 @@ ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd_b_2,
 ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd_b_4,
 		"multikey_simd with 4byte alphabet + prealloc + prefetch")
 
-template <typename CharT, isa Isa = isa::sse2>
-static void
-multikey_simd_parallel(unsigned char** strings, size_t N, size_t depth)
+// The current digit was identical and nonterminal, so skip the prefix that
+// all strings share, one window at a time. Scanning in bounded windows
+// limits the work wasted when a late string leaves the shared prefix early.
+static size_t skip_shared_prefix(unsigned char** strings, size_t n, size_t depth)
 {
-	if (N < 32) {
-		if (N > 1)
-			insertion_sort(strings, N, depth);
-		return;
-	}
-	CharT partval = pseudo_median<CharT>(strings, N, depth);
-	uint8_t* const restrict oracle =
-		static_cast<uint8_t*>(_mm_malloc(N, 16));
-	if (!oracle) abort();
-	std::array<size_t, 3> bucketsize;
-	bucketsize.fill(0);
-	if (N > 0x100000) {
-		// Keep the second half aligned for the SSE2 oracle stores.
-		const size_t mid = (N - N % 32) / 2;
-#pragma omp parallel sections
-		{
-#pragma omp section
-			fill_buckets<Isa>(strings, mid, oracle, partval, depth);
-#pragma omp section
-			fill_buckets<Isa>(strings + mid, N - mid, oracle + mid, partval, depth);
+	const char* ref = reinterpret_cast<const char*>(strings[0]);
+	constexpr size_t window = 256;
+	for (;;) {
+		size_t common = strnlen(ref + depth, window);
+		for (size_t i = 1; common && i < n; ++i) {
+			const char* s = reinterpret_cast<const char*>(strings[i]) + depth;
+			if (strncmp(ref + depth, s, common) != 0) {
+				size_t j = 0;
+				while (j < common && ref[depth + j] == s[j]) ++j;
+				common = j;
+			}
 		}
-	} else
-		fill_buckets<Isa>(strings, N, oracle, partval, depth);
-	for (size_t i=0; i < N; ++i)
-		++bucketsize[oracle[i]];
-	assert(bucketsize[0] + bucketsize[1] + bucketsize[2] == N);
-	unsigned char** sorted =
-		static_cast<unsigned char**>(malloc(N*sizeof(unsigned char*)));
-	if (!sorted) abort();
-	size_t bucketindex[3];
-	bucketindex[0] = 0;
-	bucketindex[1] = bucketsize[0];
-	bucketindex[2] = bucketsize[0] + bucketsize[1];
-	for (size_t i=0; i < N; ++i) {
-		sorted[bucketindex[oracle[i]]++] = strings[i];
-	}
-	std::copy(sorted, sorted+N, strings);
-	free(sorted);
-	_mm_free(oracle);
-#pragma omp parallel sections
-	{
-#pragma omp section
-		multikey_simd_parallel<CharT, Isa>(strings, bucketsize[0], depth);
-#pragma omp section
-		if (not is_end(partval))
-			multikey_simd_parallel<CharT, Isa>(strings+bucketsize[0],
-				bucketsize[1], depth+sizeof(CharT));
-#pragma omp section
-		multikey_simd_parallel<CharT, Isa>(strings+bucketsize[0]+bucketsize[1],
-			bucketsize[2], depth);
+		depth += common;
+		if (common < window) return depth;
 	}
 }
 
+using Counts = std::array<size_t, 3>;
+
+template <isa Isa, typename CharT>
+static Counts classify(unsigned char** strings, size_t n, uint8_t* oracle,
+                       CharT pivot, size_t depth)
+{
+	fill_buckets<Isa, true>(strings, n, oracle, pivot, depth);
+	Counts counts{};
+	for (size_t i = 0; i < n; ++i) ++counts[oracle[i]];
+	return counts;
+}
+
+static void scatter(unsigned char** strings, size_t n, const uint8_t* oracle,
+                    unsigned char** sorted, Counts pos)
+{
+	for (size_t i = 0; i < n; ++i)
+		sorted[pos[oracle[i]]++] = strings[i];
+}
+
+template <isa Isa, typename CharT>
+static Counts partition_parallel(unsigned char** strings, size_t n, size_t depth,
+                                 unsigned char** sorted, uint8_t* oracle, CharT pivot)
+{
+	const size_t chunks = std::min<size_t>(omp_get_num_threads(), n / (128 * 1024));
+	if (chunks < 2) {
+		const Counts counts = classify<Isa>(strings, n, oracle, pivot, depth);
+		if (counts[1] != n) {
+			scatter(strings, n, oracle, sorted, {0, counts[0], counts[0] + counts[1]});
+			std::copy_n(sorted, n, strings);
+		}
+		return counts;
+	}
+
+	// Round interior boundaries down to actual cache lines. A child slice
+	// can start at any byte within the original aligned allocation.
+	auto boundary = [=](size_t k) {
+		if (k == 0) return size_t{0};
+		if (k == chunks) return n;
+		const size_t offset = k * (n / chunks);
+		return offset - (reinterpret_cast<uintptr_t>(oracle + offset) % 64);
+	};
+	std::vector<Counts> offsets(chunks);
+#pragma omp taskloop shared(offsets) grainsize(1)
+	for (size_t k = 0; k < chunks; ++k) {
+		const size_t first = boundary(k);
+		offsets[k] = classify<Isa>(strings + first, boundary(k+1) - first,
+		                           oracle + first, pivot, depth);
+	}
+	// Within each bucket, earlier input chunks get earlier destinations.
+	Counts totals{};
+	size_t pos = 0;
+	for (size_t b = 0; b < 3; ++b) {
+		const size_t start = pos;
+		for (auto& chunk : offsets) {
+			const size_t count = chunk[b];
+			chunk[b] = pos;
+			pos += count;
+		}
+		totals[b] = pos - start;
+	}
+	if (totals[1] != n) {
+#pragma omp taskloop shared(offsets) grainsize(1)
+		for (size_t k = 0; k < chunks; ++k) {
+			const size_t first = boundary(k);
+			scatter(strings + first, boundary(k+1) - first, oracle + first,
+			        sorted, offsets[k]);
+		}
+		// The taskloop above has finished every scatter, so each chunk
+		// of sorted is final and can be copied back independently.
+#pragma omp taskloop grainsize(1)
+		for (size_t k = 0; k < chunks; ++k) {
+			const size_t first = boundary(k);
+			std::copy(sorted + first, sorted + boundary(k+1), strings + first);
+		}
+	}
+	return totals;
+}
+
+template <typename CharT, isa Isa>
+static void multikey_tasks(unsigned char** strings, size_t n, size_t depth,
+                           unsigned char** sorted, uint8_t* oracle, size_t cutoff)
+{
+	while (n > sort_task_min) {
+		const CharT pivot = pseudo_median<CharT>(strings, n, depth);
+		Counts sizes = partition_parallel<Isa>(strings, n, depth, sorted, oracle, pivot);
+		if (sizes[1] == n) {
+			if (is_end(pivot)) return;
+			depth = skip_shared_prefix(strings, n, depth + sizeof(CharT));
+			continue;
+		}
+		const Counts starts{0, sizes[0], sizes[0] + sizes[1]};
+		if (is_end(pivot)) sizes[1] = 0;
+		const size_t largest = std::max_element(sizes.begin(), sizes.end()) - sizes.begin();
+		for (size_t b = 0; b < sizes.size(); ++b) {
+			if (b == largest || sizes[b] < 2) continue;
+			const size_t start = starts[b], count = sizes[b];
+			const size_t child_depth = depth + (b == 1 ? sizeof(CharT) : 0);
+			if (count > cutoff) {
+#pragma omp task firstprivate(strings, sorted, oracle, start, count, child_depth, cutoff)
+				multikey_tasks<CharT, Isa>(strings + start, count, child_depth,
+				                           sorted + start, oracle + start, cutoff);
+			} else if (count > sort_task_min) {
+				// Sorting this inline would delay the next partition
+				// and leave the team idle on skewed splits.
+#pragma omp task firstprivate(strings, sorted, oracle, start, count, child_depth)
+				multikey_simd_b<CharT, Isa>(strings + start, count, child_depth,
+				                            sorted + start, oracle + start);
+			} else {
+				multikey_simd_b<CharT, Isa>(strings + start, count, child_depth,
+				                            sorted + start, oracle + start);
+			}
+		}
+		// Each outstanding task owns a disjoint slice until the team joins.
+		strings += starts[largest];
+		sorted += starts[largest];
+		oracle += starts[largest];
+		n = sizes[largest];
+		if (largest == 1) depth += sizeof(CharT);
+	}
+	multikey_simd_b<CharT, Isa>(strings, n, depth, sorted, oracle);
+}
+
+template <typename CharT, isa Isa = isa::sse2>
+static void multikey_simd_parallel(unsigned char** strings, size_t n)
+{
+	if (n <= sort_task_min) {
+		multikey_simd_preallocated<CharT, Isa>(strings, n);
+		return;
+	}
+	auto** sorted = static_cast<unsigned char**>(malloc(n * sizeof(*strings)));
+	auto* oracle = static_cast<uint8_t*>(_mm_malloc(n, 64));
+	if (!sorted || !oracle) abort();
+#pragma omp parallel
+	{
+#pragma omp single nowait
+		multikey_tasks<CharT, Isa>(strings, n, 0, sorted, oracle, sort_task_cutoff(n));
+	}
+	_mm_free(oracle);
+	free(sorted);
+}
+
 void multikey_simd_parallel1(unsigned char** strings, size_t n)
-{ multikey_simd_parallel<unsigned char>(strings, n, 0); }
+{ multikey_simd_parallel<unsigned char>(strings, n); }
 
 void multikey_simd_parallel2(unsigned char** strings, size_t n)
-{ multikey_simd_parallel<uint16_t>(strings, n, 0); }
+{ multikey_simd_parallel<uint16_t>(strings, n); }
 
 void multikey_simd_parallel4(unsigned char** strings, size_t n)
-{ multikey_simd_parallel<uint32_t>(strings, n, 0); }
+{ multikey_simd_parallel<uint32_t>(strings, n); }
 
 ROUTINE_REGISTER_MULTICORE_STABLE(multikey_simd_parallel1,
 		"parallel multikey_simd with 1byte alphabet")
@@ -484,7 +593,7 @@ ROUTINE_REGISTER_MULTICORE_STABLE(multikey_simd_parallel4,
 		Description ")",                                                        \
 		0, simd_buckets::supported<isa::Isa>())                                  \
 	static void multikey_simd_parallel_##Isa##_##Bytes(unsigned char **strings, size_t n) \
-	{ multikey_simd_parallel<CharT, isa::Isa>(strings, n, 0); }                         \
+	{ multikey_simd_parallel<CharT, isa::Isa>(strings, n); }                         \
 	ROUTINE_REGISTER_STABLE_WHEN(multikey_simd_parallel_##Isa##_##Bytes,               \
 		"parallel multikey_simd with " #Bytes "byte alphabet (" Description ")",   \
 		1, simd_buckets::supported<isa::Isa>())

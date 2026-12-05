@@ -619,36 +619,49 @@ test_routines(const std::vector<std::string_view> &only = {})
 }
 
 static void
-test_wide_simd_routines()
+test_simd_routines()
 {
-	// A group large enough to enter the multipivot classifier, including
-	// unequal prefixes, terminators, and keys on either side of the sign bit.
-	std::vector<std::array<unsigned char, 12>> data(16387);
+	constexpr size_t large = (1u << 20) + 1;
+	// Equal keys at distinct addresses span parallel scatter chunks. Short
+	// strings break the shared prefix, including at SIMD lane boundaries.
+	std::vector<std::array<unsigned char, 23>> data(large);
 	for (size_t i = 0; i < data.size(); ++i) {
 		constexpr unsigned char prefix[] = {0xff, 0x80, 0x7f, 0x01};
-		const bool shared_prefix = i < 16000;
-		const size_t length = shared_prefix ? 4 + i % 7 : i % 11;
+		// The small SIMD-width cases below sample the mixed-length tail.
+		const bool shared_prefix = i < large - 387 && i % 101 != 0;
+		const size_t length = shared_prefix ? 16 + i % 7 : i % 16;
 		for (size_t j = 0; j < length; ++j)
-			data[i][j] = shared_prefix && j < sizeof(prefix)
-			             ? prefix[j] : 1 + (i * 83 + i / 7 + j * 127) % 255;
+			data[i][j] = shared_prefix && j < 16 ? prefix[j % sizeof(prefix)]
+			             : 1 + (i * 83 + i / 7 + j * 127) % 255;
 	}
 
 	const auto [routines, count] = routine_get_all();
-	for (size_t n : {size_t{31}, size_t{32}, size_t{33}, size_t{63}, size_t{64}, size_t{65}, data.size()}) {
+	constexpr size_t sizes[] = {31, 32, 33, 63, 64, 65, 16387, large};
+	for (size_t n : sizes) {
 		std::vector<unsigned char *> input;
-		for (size_t i = data.size() - n; i < data.size(); ++i)
+		input.reserve(n);
+		for (size_t i = data.size(); i-- > data.size() - n;)
 			input.push_back(data[i].data());
 		auto expected = input;
-		std::sort(expected.begin(), expected.end(), [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
+		std::stable_sort(expected.begin(), expected.end(),
+		                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
 
 		for (unsigned i = 0; i < count; ++i) {
-			const std::string_view name = routines[i]->name;
-			if (name.find("_avx2_") == name.npos && name.find("_avx512_") == name.npos)
+			const auto *r = routines[i];
+			const std::string_view name = r->name;
+			if (n == large) {
+				if (name.rfind("multikey_simd_parallel", 0) != 0) continue;
+				assert(r->stable);
+			} else if (name.find("_avx2_") == name.npos && name.find("_avx512_") == name.npos) {
 				continue;
+			}
 			auto actual = input;
-			routines[i]->f(actual.data(), n);
-			assert(std::equal(actual.begin(), actual.end(), expected.begin(),
-			                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
+			r->f(actual.data(), n);
+			if (r->stable)
+				assert(actual == expected);
+			else
+				assert(std::equal(actual.begin(), actual.end(), expected.begin(),
+				                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
 		}
 	}
 }
@@ -721,6 +734,6 @@ int main(int argc, char **argv)
 	test_result_checker();
 
 	test_routines();
-	test_wide_simd_routines();
+	test_simd_routines();
 	test_msd_ce_large_inputs();
 }

@@ -286,6 +286,8 @@ test_result_checker()
 // buffer, like sortstring's input, and the expected order of their contents.
 struct routine_input {
 	std::string name;
+	// Name prefixes of the routines that sort this input, or empty for all.
+	std::vector<std::string_view> routines;
 	std::vector<unsigned char> text;
 	std::vector<unsigned char *> strings;
 	std::vector<unsigned char *> expected;
@@ -560,6 +562,20 @@ routine_inputs()
 		add_routine_input(inputs, "400-byte compressed prefix split at window boundaries",
 		                  v, true);
 	}
+
+#ifdef __SSE2__
+	// Runs of one byte, 256 KiB long, that differ only in their last 31
+	// bytes. Each pass puts every string in the equal bucket, so a sort that
+	// recurses on that bucket once per character would need far more than
+	// the usual 8 MiB stack. Only routines that loop on it sort this input.
+	{
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 32; ++i)
+			v.push_back(std::string((1 << 18) - i, 'a'));
+		add_routine_input(inputs, "32 runs of 256 KiB", v);
+		inputs.back().routines = {"multikey_simd_b_", "multikey_simd_parallel"};
+	}
+#endif
 	return inputs;
 }
 
@@ -589,6 +605,8 @@ test_routines(const std::vector<std::string_view> &only = {})
 	auto [routines, routines_cnt] = routine_get_all();
 	std::vector<std::string> failures;
 
+	std::vector<unsigned> sorted_by(inputs.size());
+
 	for (std::string_view name : only)
 		assert(std::any_of(routines, routines + routines_cnt,
 		                   [&](auto *r) { return name == r->name; }));
@@ -602,6 +620,11 @@ test_routines(const std::vector<std::string_view> &only = {})
 			<< " [" << name << "] " << std::flush;
 		const auto start = std::chrono::steady_clock::now();
 		for (const auto &in : inputs) {
+			if (!in.routines.empty() &&
+			    std::none_of(in.routines.begin(), in.routines.end(),
+			                 [&](std::string_view p) { return name.rfind(p, 0) == 0; }))
+				continue;
+			++sorted_by[&in - inputs.data()];
 			auto actual = in.strings;
 			r->f(actual.data(), actual.size());
 			const std::string problem = check_routine_output(in, actual, r->stable);
@@ -616,6 +639,8 @@ test_routines(const std::vector<std::string_view> &only = {})
 	for (const auto &failure : failures)
 		std::cerr << "FAIL: " << failure << std::endl;
 	assert(failures.empty());
+	if (only.empty())
+		assert(std::count(sorted_by.begin(), sorted_by.end(), 0u) == 0);
 }
 
 static void

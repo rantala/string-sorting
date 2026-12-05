@@ -331,43 +331,53 @@ ROUTINE_REGISTER_SINGLECORE_STABLE(multikey_simd4,
 /*
  * Same as multikey_simd(), but "sorted" and "oracle" memory is preallocated,
  * and prefetching is done to try to speed up string accesses.
+ *
+ * Recurses into the two smaller buckets and loops on the largest one, so the
+ * stack depth stays logarithmic in N even when the strings share a long
+ * prefix and every pass puts them all into the equal bucket.
  */
 template <typename CharT, isa Isa>
 static void
 multikey_simd_b(unsigned char** strings, size_t N, size_t depth,
 		unsigned char** restrict sorted, uint8_t* restrict oracle)
 {
-	if (N < 32) {
-		if (N > 1)
-			insertion_sort(strings, N, depth);
-		return;
+	while (N >= 32) {
+		CharT partval = pseudo_median<CharT>(strings, N, depth);
+		std::array<size_t, 3> bucketsize;
+		bucketsize.fill(0);
+		fill_buckets<Isa, true>(strings, N, oracle, partval, depth);
+		for (size_t i=0; i < N; ++i) {
+			__builtin_prefetch(&oracle[i+1]);
+			++bucketsize[oracle[i]];
+		}
+		assert(bucketsize[0] + bucketsize[1] + bucketsize[2] == N);
+		size_t bucketindex[3];
+		bucketindex[0] = 0;
+		bucketindex[1] = bucketsize[0];
+		bucketindex[2] = bucketsize[0] + bucketsize[1];
+		for (size_t i=0; i < N; ++i) {
+			__builtin_prefetch(&oracle[i+1]);
+			sorted[bucketindex[oracle[i]]++] = strings[i];
+		}
+		std::copy(sorted, sorted+N, strings);
+		const size_t start[3] = {0, bucketsize[0], bucketsize[0] + bucketsize[1]};
+		const size_t child_depth[3] = {depth, depth + sizeof(CharT), depth};
+		// Strings that end at the pivot are equal and already in order.
+		if (is_end(partval))
+			bucketsize[1] = 0;
+		const size_t largest = std::max_element(bucketsize.begin(),
+				bucketsize.end()) - bucketsize.begin();
+		for (size_t b = 0; b < 3; ++b)
+			if (b != largest)
+				multikey_simd_b<CharT, Isa>(strings + start[b],
+						bucketsize[b], child_depth[b],
+						sorted, oracle);
+		strings += start[largest];
+		N = bucketsize[largest];
+		depth = child_depth[largest];
 	}
-	CharT partval = pseudo_median<CharT>(strings, N, depth);
-	std::array<size_t, 3> bucketsize;
-	bucketsize.fill(0);
-	fill_buckets<Isa, true>(strings, N, oracle, partval, depth);
-	for (size_t i=0; i < N; ++i) {
-		__builtin_prefetch(&oracle[i+1]);
-		++bucketsize[oracle[i]];
-	}
-	assert(bucketsize[0] + bucketsize[1] + bucketsize[2] == N);
-	size_t bucketindex[3];
-	bucketindex[0] = 0;
-	bucketindex[1] = bucketsize[0];
-	bucketindex[2] = bucketsize[0] + bucketsize[1];
-	for (size_t i=0; i < N; ++i) {
-		__builtin_prefetch(&oracle[i+1]);
-		sorted[bucketindex[oracle[i]]++] = strings[i];
-	}
-	std::copy(sorted, sorted+N, strings);
-	multikey_simd_b<CharT, Isa>(strings, bucketsize[0], depth,
-			sorted, oracle);
-	if (not is_end(partval))
-		multikey_simd_b<CharT, Isa>(strings+bucketsize[0],
-				bucketsize[1], depth+sizeof(CharT),
-				sorted, oracle);
-	multikey_simd_b<CharT, Isa>(strings+bucketsize[0]+bucketsize[1],
-			bucketsize[2], depth, sorted, oracle);
+	if (N > 1)
+		insertion_sort(strings, N, depth);
 }
 
 template <typename CharT, isa Isa = isa::sse2>

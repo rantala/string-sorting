@@ -1262,7 +1262,8 @@ static inline unsigned lcp(unsigned char a, unsigned char b)
 }
 static inline unsigned lcp(uint16_t a, uint16_t b)
 {
-	assert(a != b or a==0);
+	// Equal caches occur only when both strings end within the cache.
+	assert(a != b or is_end(a));
 	unsigned A, B;
 	A = 0xFF00 & a;
 	B = 0xFF00 & b;
@@ -1271,7 +1272,8 @@ static inline unsigned lcp(uint16_t a, uint16_t b)
 }
 static inline unsigned lcp(uint32_t a, uint32_t b)
 {
-	assert(a != b or a==0);
+	// Equal caches occur only when both strings end within the cache.
+	assert(a != b or is_end(a));
 	unsigned A, B;
 	A = 0xFF000000 & a;
 	B = 0xFF000000 & b;
@@ -1606,7 +1608,7 @@ mergesort_cache_lcp_2way(
 			cache_input+split0, cache_output+split0,
 			n-split0);
 
-	if (m0==SortedInPlace) check_input(strings_input+split0, lcp_input+split0, cache_input+split0, n-split0);
+	if (m1==SortedInPlace) check_input(strings_input+split0, lcp_input+split0, cache_input+split0, n-split0);
 	else                   check_input(strings_output+split0, lcp_output+split0, cache_output+split0, n-split0);
 
 	if (m0 != m1) {

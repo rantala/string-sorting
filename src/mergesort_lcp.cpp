@@ -1616,7 +1616,7 @@ mergesort_cache_lcp_2way(
 					strings_output);
 			std::copy(cache_input, cache_input+split0,
 					cache_output);
-			std::copy(lcp_input, lcp_input+split0,
+			std::copy(lcp_input, lcp_input+split0-1,
 					lcp_output);
 			m0 = SortedInTemp;
 		} else {
@@ -1624,9 +1624,9 @@ mergesort_cache_lcp_2way(
 					strings_input);
 			std::copy(cache_output, cache_output+split0,
 					cache_input);
-			std::copy(lcp_output, lcp_output+split0,
+			std::copy(lcp_output, lcp_output+split0-1,
 					lcp_input);
-			m1 = SortedInTemp;
+			m0 = SortedInPlace;
 		}
 	}
 	assert(m0 == m1);

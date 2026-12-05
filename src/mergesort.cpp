@@ -21,6 +21,7 @@
 #include "routine.h"
 #include "util/debug.h"
 #include "util/insertion_sort.h"
+#include "util/parallel_sort.h"
 #include <cstdlib>
 #include <cassert>
 #include <cstring>
@@ -106,17 +107,17 @@ ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_2way, "mergesort_2way")
 static void
 mergesort_2way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
-	if (n < 32) {
-		insertion_sort_strcmp(strings, n);
+	if (n <= sort_task_min) {
+		mergesort_2way(strings, n, tmp);
 		return;
 	}
 	const size_t split0 = n/2;
 #pragma omp parallel sections
 	{
 #pragma omp section
-		mergesort_2way_parallel(strings,        split0,   tmp);
+		mergesort_2way(strings,        split0,   tmp);
 #pragma omp section
-		mergesort_2way_parallel(strings+split0, n-split0, tmp+split0);
+		mergesort_2way(strings+split0, n-split0, tmp+split0);
 	}
 	merge_2way(strings, split0,
 	           strings+split0, n-split0,
@@ -313,19 +314,19 @@ static void
 mergesort_3way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
-	if (n < 32) {
-		insertion_sort_strcmp(strings, n);
+	if (n <= sort_task_min) {
+		mergesort_3way(strings, n, tmp);
 		return;
 	}
 	const size_t split0 = n/3, split1 = (2*n)/3;
 #pragma omp parallel sections
 	{
 #pragma omp section
-		mergesort_3way_parallel(strings,        split0,        tmp);
+		mergesort_3way(strings,        split0,        tmp);
 #pragma omp section
-		mergesort_3way_parallel(strings+split0, split1-split0, tmp+split0);
+		mergesort_3way(strings+split0, split1-split0, tmp+split0);
 #pragma omp section
-		mergesort_3way_parallel(strings+split1, n-split1,      tmp+split1);
+		mergesort_3way(strings+split1, n-split1,      tmp+split1);
 	}
 	merge_3way(strings, split0,
 	           strings+split0, split1-split0,
@@ -480,8 +481,8 @@ void
 mergesort_4way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 {
 	debug() << __func__ << "(), n="<<n<<"\n";
-	if (n < 32) {
-		insertion_sort_strcmp(strings, n);
+	if (n <= sort_task_min) {
+		mergesort_4way(strings, n, tmp);
 		return;
 	}
 	const size_t split0 = n/4,
@@ -490,13 +491,13 @@ mergesort_4way_parallel(unsigned char** strings, size_t n, unsigned char** tmp)
 #pragma omp parallel sections
 	{
 #pragma omp section
-		mergesort_4way_parallel(strings,        split0,        tmp);
+		mergesort_4way(strings,        split0,        tmp);
 #pragma omp section
-		mergesort_4way_parallel(strings+split0, split1-split0, tmp+split0);
+		mergesort_4way(strings+split0, split1-split0, tmp+split0);
 #pragma omp section
-		mergesort_4way_parallel(strings+split1, split2-split1, tmp+split1);
+		mergesort_4way(strings+split1, split2-split1, tmp+split1);
 #pragma omp section
-		mergesort_4way_parallel(strings+split2, n-split2,      tmp+split2);
+		mergesort_4way(strings+split2, n-split2,      tmp+split2);
 	}
 	merge_4way(strings,        split0,
 	           strings+split0, split1-split0,

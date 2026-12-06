@@ -35,10 +35,22 @@ struct vector_bagwell
 {
 	typedef T value_type;
 	typedef std::vector<T*> index_block_type;
+	static unsigned msb_index(size_t x)
+	{
+		assert(x != 0);
+		if constexpr (sizeof(size_t) == sizeof(unsigned int))
+			return sizeof(unsigned int) * 8 - 1 - __builtin_clz(x);
+		else if constexpr (sizeof(size_t) == sizeof(unsigned long))
+			return sizeof(unsigned long) * 8 - 1 - __builtin_clzl(x);
+		else {
+			static_assert(sizeof(size_t) == sizeof(unsigned long long));
+			return sizeof(unsigned long long) * 8 - 1 - __builtin_clzll(x);
+		}
+	}
 	void push_back(const T& t)
 	{
 		if (__builtin_expect(current_block_full(), false)) {
-			_left_in_block = Initial << _index_block.size();
+			_left_in_block = size_t(Initial) << _index_block.size();
 			_insertpos = static_cast<T*>(
 					malloc(_left_in_block*sizeof(T)));
 			if (!_insertpos) abort();
@@ -52,19 +64,16 @@ struct vector_bagwell
 	{
 		assert(index < size());
 		static_assert(Initial==16, "this code assumes Initial==16");
-		static_assert(sizeof(size_t) <= sizeof(unsigned long),
-			"sizeof(size_t) must be max sizeof(unsigned long)");
-		const unsigned long fixed = index+16;
-		const unsigned long msb_diff =
-			(sizeof(unsigned long)*8-4-1) - __builtin_clzl(fixed);
-		const unsigned long msbit = 1 <<
-			((sizeof(unsigned long)*8-1) - __builtin_clzl(fixed));
-		const unsigned long fixed2 = fixed & ~msbit;
+		const size_t fixed = index + Initial;
+		const unsigned msb = msb_index(fixed);
+		const size_t msb_diff = msb - 4;
+		const size_t msbit = size_t(1) << msb;
+		const size_t fixed2 = fixed & ~msbit;
 		return _index_block[msb_diff][fixed2];
 	}
 	void clear()
 	{
-		for (unsigned i=0; i < _index_block.size(); ++i) {
+		for (size_t i=0; i < _index_block.size(); ++i) {
 			free(_index_block[i]);
 		}
 		_index_block.clear();
@@ -75,13 +84,13 @@ struct vector_bagwell
 	{
 		static_assert(Initial==16, "this code assumes Initial==16");
 		if (empty()) return 0;
-		return (1<<(3+_index_block.size()))-1-15
-			+ _insertpos-_index_block.back();
+		return ((size_t(1) << (3 + _index_block.size())) - 16)
+			+ static_cast<size_t>(_insertpos - _index_block.back());
 	}
 	bool empty() const { return _insertpos==0; }
 	~vector_bagwell()
 	{
-		for (unsigned i=0; i < _index_block.size(); ++i)
+		for (size_t i=0; i < _index_block.size(); ++i)
 			free(_index_block[i]);
 	}
 	vector_bagwell() : _index_block(), _insertpos(0), _left_in_block(0) {}

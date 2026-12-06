@@ -4,10 +4,10 @@
 #ifndef VECTOR_MALLOC
 #define VECTOR_MALLOC
 
-#include <cstdlib>
-#include <cstddef>
-#include <cstring>
 #include <cassert>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 
 template <typename T, unsigned InitialSize=16>
 class vector_malloc
@@ -15,6 +15,10 @@ class vector_malloc
 public:
 	vector_malloc() : _data(0), _size(0), _capacity(0) {}
 	~vector_malloc() { free(_data); }
+	vector_malloc(const vector_malloc&) = delete;
+	vector_malloc& operator=(const vector_malloc&) = delete;
+	vector_malloc(vector_malloc&&) = delete;
+	vector_malloc& operator=(vector_malloc&&) = delete;
 	void push_back(const T& t)
 	{
 		if (_size == _capacity) { grow(); }
@@ -64,6 +68,10 @@ class vector_malloc_counter_clear
 public:
 	vector_malloc_counter_clear() : _data(0), _size(0), _capacity(0) {}
 	~vector_malloc_counter_clear() { free(_data); }
+	vector_malloc_counter_clear(const vector_malloc_counter_clear&) = delete;
+	vector_malloc_counter_clear& operator=(const vector_malloc_counter_clear&) = delete;
+	vector_malloc_counter_clear(vector_malloc_counter_clear&&) = delete;
+	vector_malloc_counter_clear& operator=(vector_malloc_counter_clear&&) = delete;
 	void push_back(const T& t)
 	{
 		if (_size == _capacity) { grow(); }

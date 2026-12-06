@@ -23,10 +23,11 @@
 #ifndef VECTOR_BAGWELL
 #define VECTOR_BAGWELL
 
-#include <cstdlib>
-#include <cstddef>
-#include <vector>
+#include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <cstdlib>
+#include <vector>
 
 // Initial: Size of the initial memory allocation. Has to be a power of two.
 template <typename T, unsigned Initial = 16>
@@ -84,6 +85,10 @@ struct vector_bagwell
 			free(_index_block[i]);
 	}
 	vector_bagwell() : _index_block(), _insertpos(0), _left_in_block(0) {}
+	vector_bagwell(const vector_bagwell&) = delete;
+	vector_bagwell& operator=(const vector_bagwell&) = delete;
+	vector_bagwell(vector_bagwell&&) = delete;
+	vector_bagwell& operator=(vector_bagwell&&) = delete;
 	index_block_type _index_block;
 	T* _insertpos;
 	size_t _left_in_block;

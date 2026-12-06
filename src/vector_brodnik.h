@@ -29,9 +29,11 @@
 #ifndef VECTOR_BRODNIK
 #define VECTOR_BRODNIK
 
-#include <cstdlib>
+#include <algorithm>
 #include <cassert>
-#include <inttypes.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 template <typename T>
@@ -120,6 +122,10 @@ struct vector_brodnik
 		}
 	}
 	vector_brodnik() { clear(); }
+	vector_brodnik(const vector_brodnik&) = delete;
+	vector_brodnik& operator=(const vector_brodnik&) = delete;
+	vector_brodnik(vector_brodnik&&) = delete;
+	vector_brodnik& operator=(vector_brodnik&&) = delete;
 	index_block_type _index_block;
 	T* _insertpos;
 	size_t _left_in_block;

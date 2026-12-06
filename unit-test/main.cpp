@@ -19,6 +19,7 @@ static int cmp(int a, int b);
 #include <random>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include <utility>
 
@@ -34,6 +35,10 @@ static int strcmp_u(Ch1 *a, Ch2 *b)
 template <typename Container>
 void test_basics()
 {
+	static_assert(!std::is_copy_constructible_v<Container>);
+	static_assert(!std::is_copy_assignable_v<Container>);
+	static_assert(!std::is_move_constructible_v<Container>);
+	static_assert(!std::is_move_assignable_v<Container>);
 	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
 	{
 		Container v;
@@ -83,6 +88,10 @@ static int cmp(int a, int b)
 static void
 test_loser_tree()
 {
+	static_assert(!std::is_copy_constructible_v<loser_tree<int>>);
+	static_assert(!std::is_copy_assignable_v<loser_tree<int>>);
+	static_assert(!std::is_move_constructible_v<loser_tree<int>>);
+	static_assert(!std::is_move_assignable_v<loser_tree<int>>);
 	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
 	{
 		std::array<int, 5> seq1 = { 2, 4, 6, 8, 10 };

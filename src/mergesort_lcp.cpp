@@ -40,7 +40,9 @@
  */
 
 #include "routine.h"
+#include "util/asan.h"
 #include "util/debug.h"
+#include "util/parallel_sort.h"
 #include "util/insertion_sort.h"
 #include <algorithm>
 #include <array>
@@ -206,9 +208,11 @@ mergesort_lcp_2way(unsigned char** restrict strings_input,
 	assert(n > 0);
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		for (unsigned i=0; i < n-1; ++i)
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
+		insertion_sort_strcmp(strings_input, n);
+		if constexpr (OutputLCP) {
+			for (size_t i = 1; i < n; ++i)
+				lcp_input[i-1] = lcp(strings_input[i-1], strings_input[i]);
+		}
 		return SortedInPlace;
 	}
 	const size_t split0 = n/2;
@@ -277,27 +281,27 @@ mergesort_lcp_2way_parallel(
 		unsigned char** restrict strings_input,
 		unsigned char** restrict strings_output,
 		lcp_t* restrict lcp_input, lcp_t* restrict lcp_output,
-		size_t n)
+		size_t n, size_t cutoff)
 {
 	assert(n > 0);
 	debug() << __func__ << "(): n=" << n << '\n';
-	if (n < 0x10000)
-		return mergesort_lcp_2way<true>(
-				strings_input, strings_output,
-				lcp_input, lcp_output, n);
+	if (n <= cutoff)
+		return mergesort_lcp_2way<OutputLCP>(
+				strings_input, strings_output, lcp_input, lcp_output, n);
 	const size_t split0 = n/2;
 	MergeResult ml, mr;
+#pragma omp taskgroup
+	{
 #pragma omp task shared(ml)
-	ml = mergesort_lcp_2way_parallel<true>(
-			strings_input, strings_output,
-			lcp_input,     lcp_output,
-			split0);
-#pragma omp task shared(mr)
-	mr = mergesort_lcp_2way_parallel<true>(
-			strings_input+split0, strings_output+split0,
-			lcp_input+split0,     lcp_output+split0,
-			n-split0);
-#pragma omp taskwait
+		ml = mergesort_lcp_2way_parallel<true>(
+				strings_input, strings_output,
+				lcp_input,     lcp_output,
+				split0, cutoff);
+		mr = mergesort_lcp_2way_parallel<true>(
+				strings_input+split0, strings_output+split0,
+				lcp_input+split0,     lcp_output+split0,
+				n-split0, cutoff);
+	}
 	if (ml != mr) {
 		if (ml == SortedInPlace) {
 			std::copy(strings_output+split0, strings_output+n,
@@ -338,17 +342,15 @@ mergesort_lcp_2way_parallel(unsigned char** strings, size_t n)
 	unsigned char** tmp = static_cast<unsigned char**>(
 			malloc(n*sizeof(unsigned char*)));
 	if (!tmp) abort();
-#pragma omp parallel
+	MergeResult m;
+#pragma omp parallel if(n > sort_task_min)
 	{
-#pragma omp single
-		{
-			const MergeResult m = mergesort_lcp_2way_parallel<false>(
-					strings, tmp, lcp_input, lcp_output, n);
-			if (m == SortedInTemp) {
-				(void) memcpy(strings, tmp, n*sizeof(unsigned char*));
-			}
-		}
+#pragma omp single nowait
+		m = mergesort_lcp_2way_parallel<false>(
+				strings, tmp, lcp_input, lcp_output, n, sort_task_cutoff(n));
 	}
+	if (m == SortedInTemp)
+		memcpy(strings, tmp, n * sizeof(*strings));
 	free(lcp_input);
 	free(lcp_output);
 	free(tmp);
@@ -445,7 +447,7 @@ class LcpPowersort {
 			std::reverse(strings + begin, strings + run.end);
 		if (run.end - begin < powersort_min_run) {
 			run.end = begin + std::min(powersort_min_run, n - begin);
-			insertion_sort(strings + begin, run.end - begin, 0);
+			insertion_sort_strcmp(strings + begin, run.end - begin);
 		}
 
 		codes[begin] = make_code(strings[begin], 0);
@@ -545,7 +547,7 @@ public:
 			return;
 		}
 		if (n <= powersort_min_run) {
-			insertion_sort(strings, n, 0);
+			insertion_sort_strcmp(strings, n);
 			return;
 		}
 
@@ -961,9 +963,11 @@ mergesort_lcp_3way(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		for (unsigned i=0; i < n-1; ++i)
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
+		insertion_sort_strcmp(strings_input, n);
+		if constexpr (OutputLCP) {
+			for (size_t i = 1; i < n; ++i)
+				lcp_input[i-1] = lcp(strings_input[i-1], strings_input[i]);
+		}
 		return SortedInPlace;
 	}
 	const size_t split0 = n/3,
@@ -1087,34 +1091,32 @@ MergeResult
 mergesort_lcp_3way_parallel(unsigned char** restrict strings_input,
                    unsigned char** restrict strings_output,
                    lcp_t* restrict lcp_input, lcp_t* restrict lcp_output,
-                   size_t n)
+                   size_t n, size_t cutoff)
 {
 	debug() << __func__ << "(): n=" << n << '\n';
-	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		for (unsigned i=0; i < n-1; ++i)
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
-		return SortedInPlace;
-	}
+	if (n <= cutoff)
+		return mergesort_lcp_3way<OutputLCP>(
+				strings_input, strings_output, lcp_input, lcp_output, n);
 	const size_t split0 = n/3,
 	             split1 = size_t((2.0/3.0)*n);
 	MergeResult m0, m1, m2;
+#pragma omp taskgroup
+	{
 #pragma omp task shared(m0)
-	m0 = mergesort_lcp_3way_parallel<true>(
-			strings_input,        strings_output,
-			lcp_input,            lcp_output,
-			split0);
+		m0 = mergesort_lcp_3way_parallel<true>(
+				strings_input,        strings_output,
+				lcp_input,            lcp_output,
+				split0, cutoff);
 #pragma omp task shared(m1)
-	m1 = mergesort_lcp_3way_parallel<true>(
-			strings_input+split0, strings_output+split0,
-			lcp_input+split0,     lcp_output+split0,
-			split1-split0);
-#pragma omp task shared(m2)
-	m2 = mergesort_lcp_3way_parallel<true>(
-			strings_input+split1, strings_output+split1,
-			lcp_input+split1,     lcp_output+split1,
-			n-split1);
-#pragma omp taskwait
+		m1 = mergesort_lcp_3way_parallel<true>(
+				strings_input+split0, strings_output+split0,
+				lcp_input+split0,     lcp_output+split0,
+				split1-split0, cutoff);
+		m2 = mergesort_lcp_3way_parallel<true>(
+				strings_input+split1, strings_output+split1,
+				lcp_input+split1,     lcp_output+split1,
+				n-split1, cutoff);
+	}
 	debug() << __func__ << "(): m0="<<m0<<", m1="<<m1<<", m2="<<m2<<"\n";
 	if (m0 != m1) {
 		if (m1 != m2) {
@@ -1197,17 +1199,15 @@ mergesort_lcp_3way_parallel(unsigned char** strings, size_t n)
 	unsigned char** input_tmp = (unsigned char**)
 		malloc(n*sizeof(unsigned char*));
 	if (!input_tmp) abort();
-#pragma omp parallel
+	MergeResult m;
+#pragma omp parallel if(n > sort_task_min)
 	{
-#pragma omp single
-		{
-			const MergeResult m = mergesort_lcp_3way_parallel<false>(
-					strings, input_tmp, lcp_input, lcp_tmp, n);
-			if (m == SortedInTemp) {
-				(void) memcpy(strings, input_tmp, n*sizeof(unsigned char*));
-			}
-		}
+#pragma omp single nowait
+		m = mergesort_lcp_3way_parallel<false>(
+				strings, input_tmp, lcp_input, lcp_tmp, n, sort_task_cutoff(n));
 	}
+	if (m == SortedInTemp)
+		memcpy(strings, input_tmp, n * sizeof(*strings));
 	free(lcp_input);
 	free(lcp_tmp);
 	free(input_tmp);
@@ -1263,7 +1263,8 @@ static inline unsigned lcp(unsigned char a, unsigned char b)
 }
 static inline unsigned lcp(uint16_t a, uint16_t b)
 {
-	assert(a != b or a==0);
+	// Equal caches occur only when both strings end within the cache.
+	assert(a != b or is_end(a));
 	unsigned A, B;
 	A = 0xFF00 & a;
 	B = 0xFF00 & b;
@@ -1272,7 +1273,8 @@ static inline unsigned lcp(uint16_t a, uint16_t b)
 }
 static inline unsigned lcp(uint32_t a, uint32_t b)
 {
-	assert(a != b or a==0);
+	// Equal caches occur only when both strings end within the cache.
+	assert(a != b or is_end(a));
 	unsigned A, B;
 	A = 0xFF000000 & a;
 	B = 0xFF000000 & b;
@@ -1354,16 +1356,14 @@ merge_cache_lcp_2way(
 				}
 				*result++ = *from0++;
 				if (OutputLCP) *cache_result++ = cache0;
-				lcp0 = *lcp_input0++;
 				lcp1 = l;
-				cache0 = *cache_input0++;
 			} else {
 				*result++ = *from0++;
 				if (OutputLCP) *cache_result++ = cache0;
-				lcp0 = *lcp_input0++;
-				cache0 = *cache_input0++;
 			}
 			if (--n0 == 0) goto finish0;
+			lcp0 = *lcp_input0++;
+			cache0 = *cache_input0++;
 		} else if (cache0 > cache1) {
 			assert(cmp(*from0, *from1) > 0);
 			if (sizeof(CharT) > 1) {
@@ -1374,15 +1374,13 @@ merge_cache_lcp_2way(
 				*result++ = *from1++;
 				if (OutputLCP) *cache_result++ = cache1;
 				lcp0 = l;
-				lcp1 = *lcp_input1++;
-				cache1 = *cache_input1++;
 			} else {
 				*result++ = *from1++;
 				if (OutputLCP) *cache_result++ = cache1;
-				lcp1 = *lcp_input1++;
-				cache1 = *cache_input1++;
 			}
 			if (--n1 == 0) goto finish1;
+			lcp1 = *lcp_input1++;
+			cache1 = *cache_input1++;
 		} else {
 			if (is_end(cache0)) {
 				assert(cmp(*from0, *from1) == 0);
@@ -1390,18 +1388,16 @@ merge_cache_lcp_2way(
 					const int l = lcp(cache0, cache1);
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = l;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 				} else {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 				}
 				if (--n0 == 0) goto finish0;
+				lcp0 = *lcp_input0++;
+				cache0 = *cache_input0++;
 			} else {
 				stat_cache_useless();
 				int cmp01; lcp_t lcp01;
@@ -1409,27 +1405,27 @@ merge_cache_lcp_2way(
 				if (cmp01 < 0) {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = lcp01;
-					cache0 = *cache_input0++;
 					cache1 = get_char<CharT>(*from1, lcp01);
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else if (cmp01 == 0) {
 					*result++ = *from0++;
 					if (OutputLCP) *cache_result++ = cache0;
-					lcp0 = *lcp_input0++;
 					lcp1 = lcp01;
-					cache0 = *cache_input0++;
 					cache1 = 0;
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else {
 					*result++ = *from1++;
 					if (OutputLCP) *cache_result++ = cache1;
 					lcp0 = lcp01;
-					lcp1 = *lcp_input1++;
 					cache0 = get_char<CharT>(*from0, lcp01);
-					cache1 = *cache_input1++;
 					if (--n1 == 0) goto finish1;
+					lcp1 = *lcp_input1++;
+					cache1 = *cache_input1++;
 				}
 			}
 		}
@@ -1451,18 +1447,18 @@ merge_cache_lcp_2way(
 			*result++ = *from0++;
 			if (OutputLCP) *lcp_result++ = lcp0;
 			if (OutputLCP) *cache_result++ = cache0;
+			if (--n0 == 0) goto finish0;
 			lcp0 = *lcp_input0++;
 			cache0 = *cache_input0++;
-			if (--n0 == 0) goto finish0;
 		} else if (lcp0 < lcp1) {
 			debug() << "\tlcp0 < lcp1\n";
 			assert(cmp(*from0, *from1) > 0);
 			*result++ = *from1++;
 			if (OutputLCP) *lcp_result++ = lcp1;
 			if (OutputLCP) *cache_result++ = cache1;
+			if (--n1 == 0) goto finish1;
 			lcp1 = *lcp_input1++;
 			cache1 = *cache_input1++;
-			if (--n1 == 0) goto finish1;
 		} else {
 			debug() << "\tlcp0 == lcp1\n";
 			stat_try_cache();
@@ -1482,9 +1478,9 @@ merge_cache_lcp_2way(
 				*result++ = *from0++;
 				if (OutputLCP) *lcp_result++ = lcp0;
 				if (OutputLCP) *cache_result++ = cache0;
+				if (--n0 == 0) goto finish0;
 				lcp0 = *lcp_input0++;
 				cache0 = *cache_input0++;
-				if (--n0 == 0) goto finish0;
 			} else if (cache0 > cache1) {
 				debug() << "\t\tcache0 > cache1\n";
 				assert(cmp(*from0, *from1) > 0);
@@ -1498,9 +1494,9 @@ merge_cache_lcp_2way(
 				*result++ = *from1++;
 				if (OutputLCP) *lcp_result++ = lcp1;
 				if (OutputLCP) *cache_result++ = cache1;
+				if (--n1 == 0) goto finish1;
 				lcp1 = *lcp_input1++;
 				cache1 = *cache_input1++;
-				if (--n1 == 0) goto finish1;
 			} else {
 				debug() << "\t\tcache0 == cache1\n";
 				if (is_end(cache0)) {
@@ -1509,18 +1505,16 @@ merge_cache_lcp_2way(
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 += lcp(cache0, cache1);
-						cache0 = *cache_input0++;
 						cache1 = 0;
 					} else {
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
-						cache0 = *cache_input0++;
 					}
 					if (--n0 == 0) goto finish0;
+					lcp0 = *lcp_input0++;
+					cache0 = *cache_input0++;
 				} else {
 					stat_cache_useless();
 					int cmp01; lcp_t lcp01;
@@ -1529,29 +1523,29 @@ merge_cache_lcp_2way(
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 = lcp01;
-						cache0 = *cache_input0++;
 						cache1 = get_char<CharT>(*from1, lcp01);
 						if (--n0 == 0) goto finish0;
+						lcp0 = *lcp_input0++;
+						cache0 = *cache_input0++;
 					} else if (cmp01 == 0) {
 						*result++ = *from0++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
-						lcp0 = *lcp_input0++;
 						lcp1 = lcp01;
-						cache0 = *cache_input0++;
 						cache1 = 0;
 						if (--n0 == 0) goto finish0;
+						lcp0 = *lcp_input0++;
+						cache0 = *cache_input0++;
 					} else {
 						*result++ = *from1++;
 						if (OutputLCP) *lcp_result++ = lcp0 /* == lcp1 */;
 						if (OutputLCP) *cache_result++ = cache0 /* == cache1 */;
 						lcp0 = lcp01;
-						lcp1 = *lcp_input1++;
 						cache0 = get_char<CharT>(*from0, lcp01);
-						cache1 = *cache_input1++;
 						if (--n1 == 0) goto finish1;
+						lcp1 = *lcp_input1++;
+						cache1 = *cache_input1++;
 					}
 				}
 			}
@@ -1563,8 +1557,8 @@ finish0:
 	if (OutputLCP) *lcp_result++ = lcp1;
 	if (OutputLCP) *cache_result++ = cache1;
 	std::copy(from1, from1+n1, result);
-	if (OutputLCP) std::copy(lcp_input1, lcp_input1+n1, lcp_result);
-	if (OutputLCP) std::copy(cache_input1, cache_input1+n1, cache_result);
+	if (OutputLCP) std::copy(lcp_input1, lcp_input1+n1-1, lcp_result);
+	if (OutputLCP) std::copy(cache_input1, cache_input1+n1-1, cache_result);
 	debug() << '~' << __func__ << '\n';
 	return;
 finish1:
@@ -1573,8 +1567,8 @@ finish1:
 	if (OutputLCP) *lcp_result++ = lcp0;
 	if (OutputLCP) *cache_result++ = cache0;
 	std::copy(from0, from0+n0, result);
-	if (OutputLCP) std::copy(lcp_input0, lcp_input0+n0, lcp_result);
-	if (OutputLCP) std::copy(cache_input0, cache_input0+n0, cache_result);
+	if (OutputLCP) std::copy(lcp_input0, lcp_input0+n0-1, lcp_result);
+	if (OutputLCP) std::copy(cache_input0, cache_input0+n0-1, cache_result);
 	debug() << '~' << __func__ << '\n';
 	return;
 }
@@ -1589,14 +1583,13 @@ mergesort_cache_lcp_2way(
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		lcp_input[0] = lcp(strings_input[0], strings_input[1]);
+		insertion_sort_strcmp(strings_input, n);
+		// A single string has no LCP entry, only its first character.
 		cache_input[0] = get_char<CharT>(strings_input[0], 0);
-		for (unsigned i=1; i < n-1; ++i) {
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
+		for (size_t i=1; i < n; ++i) {
+			lcp_input[i-1] = lcp(strings_input[i-1], strings_input[i]);
 			cache_input[i] = get_char<CharT>(strings_input[i], lcp_input[i-1]);
 		}
-		cache_input[n-1] = get_char<CharT>(strings_input[n-1], lcp_input[n-2]);
 		check_input(strings_input, lcp_input, cache_input, n);
 		return SortedInPlace;
 	}
@@ -1616,7 +1609,7 @@ mergesort_cache_lcp_2way(
 			cache_input+split0, cache_output+split0,
 			n-split0);
 
-	if (m0==SortedInPlace) check_input(strings_input+split0, lcp_input+split0, cache_input+split0, n-split0);
+	if (m1==SortedInPlace) check_input(strings_input+split0, lcp_input+split0, cache_input+split0, n-split0);
 	else                   check_input(strings_output+split0, lcp_output+split0, cache_output+split0, n-split0);
 
 	if (m0 != m1) {
@@ -1626,7 +1619,7 @@ mergesort_cache_lcp_2way(
 					strings_output);
 			std::copy(cache_input, cache_input+split0,
 					cache_output);
-			std::copy(lcp_input, lcp_input+split0,
+			std::copy(lcp_input, lcp_input+split0-1,
 					lcp_output);
 			m0 = SortedInTemp;
 		} else {
@@ -1634,25 +1627,35 @@ mergesort_cache_lcp_2way(
 					strings_input);
 			std::copy(cache_output, cache_output+split0,
 					cache_input);
-			std::copy(lcp_output, lcp_output+split0,
+			std::copy(lcp_output, lcp_output+split0-1,
 					lcp_input);
-			m1 = SortedInTemp;
+			m0 = SortedInPlace;
 		}
 	}
 	assert(m0 == m1);
+	// A run of k strings has only k-1 LCPs, so the last LCP slot of each
+	// run and of the output holds no entry. Report a merge that touches
+	// one under AddressSanitizer.
+	lcp_t* const unused_lcp[] = {
+		(m0 == SortedInPlace ? lcp_input : lcp_output) + split0-1,
+		lcp_input + n-1, lcp_output + n-1 };
+	for (lcp_t* p : unused_lcp) asan_poison_object(p);
+	MergeResult m;
 	if (m0 == SortedInPlace) {
 		merge_cache_lcp_2way<OutputLCP>(
 			strings_input, lcp_input, cache_input, split0,
 			strings_input+split0, lcp_input+split0, cache_input+split0, n-split0,
 			strings_output, lcp_output, cache_output);
-		return SortedInTemp;
+		m = SortedInTemp;
 	} else {
 		merge_cache_lcp_2way<OutputLCP>(
 			strings_output, lcp_output, cache_output, split0,
 			strings_output+split0, lcp_output+split0, cache_output+split0, n-split0,
 			strings_input, lcp_input, cache_input);
-		return SortedInPlace;
+		m = SortedInPlace;
 	}
+	for (lcp_t* p : unused_lcp) asan_unpoison_object(p);
+	return m;
 }
 
 template <typename CharT>
@@ -1690,137 +1693,12 @@ void mergesort_cache2_lcp_2way(unsigned char** strings, size_t n)
 void mergesort_cache4_lcp_2way(unsigned char** strings, size_t n)
 { mergesort_cache_lcp_2way<uint32_t>(strings, n); }
 
-/* Disabled due to memory errors reported by valgrind. */
-/*
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache1_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache1_lcp_2way,
 		"LCP mergesort with 2way merger and 1byte cache")
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache2_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache2_lcp_2way,
 		"LCP mergesort with 2way merger and 2byte cache")
-ROUTINE_REGISTER_SINGLECORE(mergesort_cache4_lcp_2way,
+ROUTINE_REGISTER_SINGLECORE_STABLE(mergesort_cache4_lcp_2way,
 		"LCP mergesort with 2way merger and 4byte cache")
-*/
-
-template <bool OutputLCP, typename CharT>
-MergeResult
-mergesort_cache_lcp_2way_parallel(
-              unsigned char** strings_input, unsigned char** strings_output,
-              lcp_t* restrict lcp_input, lcp_t* restrict lcp_output,
-              CharT* restrict cache_input, CharT* restrict cache_output,
-              size_t n)
-{
-	debug() << __func__ << "(): n=" << n << '\n';
-	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		lcp_input[0] = lcp(strings_input[0], strings_input[1]);
-		cache_input[0] = get_char<CharT>(strings_input[0], 0);
-		for (unsigned i=1; i < n-1; ++i) {
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
-			cache_input[i] = get_char<CharT>(strings_input[i], lcp_input[i-1]);
-		}
-		cache_input[n-1] = get_char<CharT>(strings_input[n-1], lcp_input[n-2]);
-		check_input(strings_input, lcp_input, cache_input, n);
-		return SortedInPlace;
-	}
-	const size_t split0 = n/2;
-	MergeResult m0, m1;
-	m0 = mergesort_cache_lcp_2way_parallel<true>(
-			strings_input, strings_output,
-			lcp_input, lcp_output,
-			cache_input, cache_output,
-			split0);
-
-	if (m0==SortedInPlace) check_input(strings_input, lcp_input, cache_input, split0);
-	else                   check_input(strings_output, lcp_output, cache_output, split0);
-
-	m1 = mergesort_cache_lcp_2way_parallel<true>(
-			strings_input+split0, strings_output+split0,
-			lcp_input+split0, lcp_output+split0,
-			cache_input+split0, cache_output+split0,
-			n-split0);
-
-	if (m0==SortedInPlace) check_input(strings_input+split0, lcp_input+split0, cache_input+split0, n-split0);
-	else                   check_input(strings_output+split0, lcp_output+split0, cache_output+split0, n-split0);
-
-	if (m0 != m1) {
-		debug() << "Warning: extra copying due to m0 != m1. n="<<n<<"\n";
-		if (m0 == SortedInPlace) {
-			std::copy(strings_input, strings_input+split0,
-					strings_output);
-			std::copy(cache_input, cache_input+split0,
-					cache_output);
-			std::copy(lcp_input, lcp_input+split0,
-					lcp_output);
-			m0 = SortedInTemp;
-		} else {
-			std::copy(strings_output, strings_output+split0,
-					strings_input);
-			std::copy(cache_output, cache_output+split0,
-					cache_input);
-			std::copy(lcp_output, lcp_output+split0,
-					lcp_input);
-			m1 = SortedInTemp;
-		}
-	}
-	assert(m0 == m1);
-	if (m0 == SortedInPlace) {
-		merge_cache_lcp_2way<OutputLCP>(
-			strings_input, lcp_input, cache_input, split0,
-			strings_input+split0, lcp_input+split0, cache_input+split0, n-split0,
-			strings_output, lcp_output, cache_output);
-		return SortedInTemp;
-	} else {
-		merge_cache_lcp_2way<OutputLCP>(
-			strings_output, lcp_output, cache_output, split0,
-			strings_output+split0, lcp_output+split0, cache_output+split0, n-split0,
-			strings_input, lcp_input, cache_input);
-		return SortedInPlace;
-	}
-}
-
-template <typename CharT>
-static void
-mergesort_cache_lcp_2way_parallel(unsigned char** strings, size_t n)
-{
-	if (n == 0) return;
-	lcp_t* lcp_input = (lcp_t*) malloc(n*sizeof(lcp_t));
-	if (!lcp_input) abort();
-	lcp_t* lcp_tmp   = (lcp_t*) malloc(n*sizeof(lcp_t));
-	if (!lcp_tmp) abort();
-	unsigned char** input_tmp = (unsigned char**) malloc(n*sizeof(unsigned char*));
-	if (!input_tmp) abort();
-	CharT* cache     = (CharT*) malloc(n*sizeof(CharT));
-	if (!cache) abort();
-	CharT* cache_tmp = (CharT*) malloc(n*sizeof(CharT));
-	if (!cache_tmp) abort();
-	MergeResult m = mergesort_cache_lcp_2way_parallel<false>(strings, input_tmp,
-			lcp_input, lcp_tmp, cache, cache_tmp, n);
-	if (m == SortedInTemp) {
-		memcpy(strings, input_tmp, n*sizeof(unsigned char*));
-	}
-	free(lcp_input);
-	free(lcp_tmp);
-	free(input_tmp);
-	free(cache);
-	free(cache_tmp);
-	stat_print();
-}
-
-void mergesort_cache1_lcp_2way_parallel(unsigned char** strings, size_t n)
-{ mergesort_cache_lcp_2way_parallel<unsigned char>(strings, n); }
-void mergesort_cache2_lcp_2way_parallel(unsigned char** strings, size_t n)
-{ mergesort_cache_lcp_2way_parallel<uint16_t>(strings, n); }
-void mergesort_cache4_lcp_2way_parallel(unsigned char** strings, size_t n)
-{ mergesort_cache_lcp_2way_parallel<uint32_t>(strings, n); }
-
-/* Disabled due to memory errors reported by valgrind. */
-/*
-ROUTINE_REGISTER_MULTICORE(mergesort_cache1_lcp_2way_parallel,
-		"Parallel LCP mergesort with 2way merger and 1byte cache")
-ROUTINE_REGISTER_MULTICORE(mergesort_cache2_lcp_2way_parallel,
-		"Parallel LCP mergesort with 2way merger and 2byte cache")
-ROUTINE_REGISTER_MULTICORE(mergesort_cache4_lcp_2way_parallel,
-		"Parallel LCP mergesort with 2way merger and 4byte cache")
-*/
 
 /*******************************************************************************
  *
@@ -1948,9 +1826,11 @@ mergesort_lcp_2way_unstable(unsigned char** restrict strings_input,
 {
 	debug() << __func__ << "(): n=" << n << '\n';
 	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		for (unsigned i=0; i < n-1; ++i)
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
+		insertion_sort_strcmp(strings_input, n);
+		if constexpr (OutputLCP) {
+			for (size_t i = 1; i < n; ++i)
+				lcp_input[i-1] = lcp(strings_input[i-1], strings_input[i]);
+		}
 		return SortedInPlace;
 	}
 	const size_t split0 = n/2;
@@ -2030,28 +1910,26 @@ mergesort_lcp_2way_unstable_parallel(unsigned char** restrict strings_input,
                             unsigned char** restrict strings_output,
                             lcp_t* restrict lcp_input,
                             lcp_t* restrict lcp_output,
-                            size_t n)
+                            size_t n, size_t cutoff)
 {
 	debug() << __func__ << "(): n=" << n << '\n';
-	if (n < 32) {
-		insertion_sort(strings_input, n, 0);
-		for (unsigned i=0; i < n-1; ++i)
-			lcp_input[i] = lcp(strings_input[i], strings_input[i+1]);
-		return SortedInPlace;
-	}
+	if (n <= cutoff)
+		return mergesort_lcp_2way_unstable<OutputLCP>(
+				strings_input, strings_output, lcp_input, lcp_output, n);
 	const size_t split0 = n/2;
 	MergeResult ml, mr;
+#pragma omp taskgroup
+	{
 #pragma omp task shared(ml)
-	ml = mergesort_lcp_2way_unstable_parallel<true>(
-			strings_input, strings_output,
-			lcp_input,     lcp_output,
-			split0);
-#pragma omp task shared(mr)
-	mr = mergesort_lcp_2way_unstable_parallel<true>(
-			strings_input+split0, strings_output+split0,
-			lcp_input+split0,     lcp_output+split0,
-			n-split0);
-#pragma omp taskwait
+		ml = mergesort_lcp_2way_unstable_parallel<true>(
+				strings_input, strings_output,
+				lcp_input,     lcp_output,
+				split0, cutoff);
+		mr = mergesort_lcp_2way_unstable_parallel<true>(
+				strings_input+split0, strings_output+split0,
+				lcp_input+split0,     lcp_output+split0,
+				n-split0, cutoff);
+	}
 	if (ml != mr) {
 		if (ml == SortedInPlace) {
 			std::copy(strings_output+split0, strings_output+n,
@@ -2092,17 +1970,15 @@ mergesort_lcp_2way_unstable_parallel(unsigned char** strings, size_t n)
 	unsigned char** tmp = static_cast<unsigned char**>(
 			malloc(n*sizeof(unsigned char*)));
 	if (!tmp) abort();
-#pragma omp parallel
+	MergeResult m;
+#pragma omp parallel if(n > sort_task_min)
 	{
-#pragma omp single
-		{
-			const MergeResult m = mergesort_lcp_2way_unstable_parallel<false>(
-					strings, tmp, lcp_input, lcp_output, n);
-			if (m == SortedInTemp) {
-				(void) memcpy(strings, tmp, n*sizeof(unsigned char*));
-			}
-		}
+#pragma omp single nowait
+		m = mergesort_lcp_2way_unstable_parallel<false>(
+				strings, tmp, lcp_input, lcp_output, n, sort_task_cutoff(n));
 	}
+	if (m == SortedInTemp)
+		memcpy(strings, tmp, n * sizeof(*strings));
 	free(lcp_input);
 	free(lcp_output);
 	free(tmp);

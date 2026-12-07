@@ -401,10 +401,17 @@ mapping
 create_strings_delim(unsigned char *text, size_t text_len, int delim,
 		size_t &strings_cnt)
 {
+	const unsigned char d = static_cast<unsigned char>(delim);
 	size_t strs_cnt = 0;
-	for (size_t i=0; i < text_len; ++i)
-		if (text[i] == delim)
-			++strs_cnt;
+	size_t idx = 0;
+	for (; idx + 255 <= text_len; idx += 255) {
+		unsigned char blk = 0;
+		for (unsigned k = 0; k < 255; ++k)
+			blk += (text[idx + k] == d);
+		strs_cnt += blk;
+	}
+	for (; idx < text_len; ++idx)
+		strs_cnt += (text[idx] == d);
 	if (strs_cnt == 0) {
 		std::fprintf(stderr,
 			"ERROR: unable to read any lines from the input "
@@ -414,13 +421,28 @@ create_strings_delim(unsigned char *text, size_t text_len, int delim,
 	const auto region = alloc_pointers(strs_cnt);
 	auto **strs = static_cast<unsigned char **>(region.data);
 	unsigned char *line_start = text;
-	for (size_t j=0, i=0; i < text_len; ++i)
-		if (text[i] == delim) {
+	if (text_len / strs_cnt >= 16) {
+		unsigned char *const end = text + text_len;
+		size_t j = 0;
+		for (unsigned char *p = text; p < end; p = line_start) {
+			p = static_cast<unsigned char *>(std::memchr(p, d, end - p));
+			if (!p)
+				break;
 			strs[j++] = line_start;
-			line_start = text + i + 1;
-			if (delim != '\0')
-				text[i] = '\0';
+			line_start = p + 1;
+			if (d != '\0')
+				*p = '\0';
 		}
+	} else {
+		for (size_t j = 0, i = 0; i < text_len; ++i) {
+			if (text[i] == d) {
+				strs[j++] = line_start;
+				line_start = text + i + 1;
+				if (d != '\0')
+					text[i] = '\0';
+			}
+		}
+	}
 	strings_cnt = strs_cnt;
 	return region;
 }

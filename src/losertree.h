@@ -38,11 +38,11 @@
 #ifndef LOSERTREE_H
 #define LOSERTREE_H
 
-#include "util/debug.h"
 #include <cassert>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
+#include <utility>
 
 static inline unsigned log2(unsigned n)
 { return 8*sizeof(unsigned)-1-__builtin_clz(n); }
@@ -84,6 +84,10 @@ struct loser_tree
 		assert(_nodes); assert(_streams);
 		free(static_cast<void*>(_nodes));
 	}
+	loser_tree(const loser_tree&) = delete;
+	loser_tree& operator=(const loser_tree&) = delete;
+	loser_tree(loser_tree&&) = delete;
+	loser_tree& operator=(loser_tree&&) = delete;
 
 	Stream& node2stream(unsigned pos)
 	{

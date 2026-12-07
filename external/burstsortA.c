@@ -71,7 +71,8 @@ burstinsertA(TRIE *root, string strings[], int scnt)
     TRIE    *curr;			
     int     i, j;
     int     newcounts, currcounts;
-    unsigned char c, cc=0, p;
+    unsigned char c, cc=0;
+    size_t p;
 
     /* insert all strings into the burst trie */
     for( i=0 ; i<scnt ; i++ )
@@ -272,7 +273,7 @@ burstinsertA(TRIE *root, string strings[], int scnt)
 **    pos     : position in the original array, used to insert the strings back from the buckets 
 */
 static int
-bursttraverseA(TRIE *node, string strings[], int pos, unsigned short deep)
+bursttraverseA(TRIE *node, string strings[], int pos, int deep)
 {
     int i, j, k; 
     int off = 0;

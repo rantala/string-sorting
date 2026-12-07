@@ -36,6 +36,7 @@
 #include <array>
 #include <cassert>
 #include <cstring>
+#include <functional>
 
 void msd_CE2_16bit(unsigned char** strings, size_t n, size_t depth);
 
@@ -45,6 +46,13 @@ typedef std::list<Block> FreeBlocks;
 typedef std::list<Block> Bucket;
 typedef std::array<Bucket, 256> Buckets;
 typedef std::vector<Block*> BackLinks;
+
+static inline bool
+in_range(Block ptr, Block begin, Block end)
+{
+	const std::less<> less{};
+	return !less(ptr, begin) && less(ptr, end);
+}
 
 static inline Block
 take_free_block(FreeBlocks& fb)
@@ -96,7 +104,7 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 				buckets[c].push_back(b);
 				// Backlinks must be set for those blocks, that
 				// use the original string array space.
-				if (b >= strings && b < strings+n) {
+				if (in_range(b, strings, strings+n)) {
 					backlinks[(b-strings)/B] = &(buckets[c].back());
 				}
 			}
@@ -110,7 +118,7 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 		if (bucketsize[c] % B == 0) {
 			Block b = take_free_block(freeblocks);
 			buckets[c].push_back(b);
-			if (b >= strings && b < strings+n) {
+			if (in_range(b, strings, strings+n)) {
 				backlinks[(b-strings)/B] = &(buckets[c].back());
 			}
 		}
@@ -147,9 +155,9 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 				// already copied new strings into. Take free
 				// blocks until we have non-stale block.
 				Block tmp = take_free_block(freeblocks);
-				while (tmp >= strings && tmp < strings+pos)
+				while (in_range(tmp, strings, strings+pos))
 					tmp = take_free_block(freeblocks);
-				if (tmp >= strings && tmp < strings+n) {
+				if (in_range(tmp, strings, strings+n)) {
 					assert(backlinks[(tmp-strings)/B]==0);
 					backlinks[(tmp-strings)/B] = backlinks[block_overlap];
 				}
@@ -158,7 +166,8 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 				backlinks[block_overlap] = 0;
 			}
 
-			if (*it >= strings && *it < strings+n) {
+			const bool in_strings = in_range(*it, strings, strings+n);
+			if (in_strings) {
 				assert(*it > strings+pos);
 				backlinks[(*it-strings)/B] = 0;
 			}
@@ -168,7 +177,7 @@ msd_D(unsigned char** strings, size_t n, size_t depth)
 
 			// Return block for later use. Favor those in the
 			// temporary space.
-			if (*it >= strings && *it < strings+n) {
+			if (in_strings) {
 				freeblocks.push_back(*it);
 			} else {
 				freeblocks.push_front(*it);

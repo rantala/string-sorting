@@ -19,6 +19,7 @@ static int cmp(int a, int b);
 #include <random>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include <utility>
 
@@ -34,6 +35,10 @@ static int strcmp_u(Ch1 *a, Ch2 *b)
 template <typename Container>
 void test_basics()
 {
+	static_assert(!std::is_copy_constructible_v<Container>);
+	static_assert(!std::is_copy_assignable_v<Container>);
+	static_assert(!std::is_move_constructible_v<Container>);
+	static_assert(!std::is_move_assignable_v<Container>);
 	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
 	{
 		Container v;
@@ -83,6 +88,10 @@ static int cmp(int a, int b)
 static void
 test_loser_tree()
 {
+	static_assert(!std::is_copy_constructible_v<loser_tree<int>>);
+	static_assert(!std::is_copy_assignable_v<loser_tree<int>>);
+	static_assert(!std::is_move_constructible_v<loser_tree<int>>);
+	static_assert(!std::is_move_assignable_v<loser_tree<int>>);
 	std::cerr<<__PRETTY_FUNCTION__<<std::endl;
 	{
 		std::array<int, 5> seq1 = { 2, 4, 6, 8, 10 };
@@ -220,6 +229,16 @@ test_insertion_sort()
 		insertion_sort(input.data(), input.size(), 1);
 		assert((input == std::array<unsigned char*, 4>{prefix, lower, first, second}));
 	}
+	{
+		unsigned char short_prefix[] = "1234567";
+		unsigned char prefix[] = "12345678";
+		unsigned char first[] = "12345678\xff";
+		unsigned char second[] = "12345678\xff";
+		unsigned char lower[] = "12345678\x7f";
+		std::array<unsigned char*, 5> input{first, prefix, second, lower, short_prefix};
+		insertion_sort_strcmp(input.data(), input.size());
+		assert((input == std::array<unsigned char*, 5>{short_prefix, prefix, lower, first, second}));
+	}
 }
 
 static void
@@ -276,6 +295,8 @@ test_result_checker()
 // buffer, like sortstring's input, and the expected order of their contents.
 struct routine_input {
 	std::string name;
+	// Name prefixes of the routines that sort this input, or empty for all.
+	std::vector<std::string_view> routines;
 	std::vector<unsigned char> text;
 	std::vector<unsigned char *> strings;
 	std::vector<unsigned char *> expected;
@@ -304,17 +325,17 @@ add_routine_input(std::vector<routine_input> &inputs, std::string name,
 {
 	routine_input in;
 	in.name = std::move(name);
-	std::vector<size_t> offsets;
-	for (const auto &s : strings) {
+	std::vector<size_t> offsets(strings.size());
+	for (size_t idx = 0; idx < strings.size(); ++idx) {
+		const size_t i = reverse_addresses ? strings.size() - 1 - idx : idx;
+		const auto &s = strings[i];
 		assert(s.find('\0') == s.npos);
-		offsets.push_back(in.text.size());
+		offsets[i] = in.text.size();
 		in.text.insert(in.text.end(), s.begin(), s.end());
 		in.text.push_back(0);
 	}
 	for (size_t offset : offsets)
 		in.strings.push_back(in.text.data() + offset);
-	if (reverse_addresses)
-		std::reverse(in.strings.begin(), in.strings.end());
 	in.expected = in.strings;
 	std::stable_sort(in.expected.begin(), in.expected.end(),
 	                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
@@ -422,6 +443,39 @@ routine_inputs()
 		add_routine_input(inputs, "uneven runs with long common prefixes n=5000", v);
 	}
 
+	// The shortest prefix occurs inside an input run. Sorting suffix pointers
+	// must still return the original, stably ordered pointers for all ties.
+	// Leave 8193 full-length keys so burstsortA reaches its 8192-key burst
+	// threshold and then inserts another key beyond the 255th byte offset.
+	{
+		const std::string prefix(256, 'x');
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 8195; ++i)
+			v.push_back(prefix + (i % 3 ? "\xff" : "\x7f"));
+		v[v.size() / 4] = prefix.substr(0, 23) + "y";
+		v[v.size() / 2] = prefix.substr(0, 17);
+		add_routine_input(inputs, "short interior key and shared prefix", v, true);
+	}
+
+	// At 2048 keys even a 64-way CE9 funnel has 32 keys per run. Its
+	// endpoint probe reaches the 4096-byte cap, but the interior keys
+	// share only 16 bytes. Equal keys occur in different runs.
+	{
+		const std::string prefix(16, 'x');
+		const std::string long_prefix(4097, 'x');
+		std::vector<std::string> v(2048);
+		for (size_t i = 0; i < v.size(); ++i)
+			v[i] = prefix + (i % 2 ? "a" : "z");
+		v.front() = long_prefix + "z";
+		v.back() = long_prefix + "a";
+		add_routine_input(inputs, "CE9 prefix probe capped at 4096 bytes", v, true);
+
+		// Only the last interior key drops below the 16-byte skip
+		// threshold. It must sort first despite its late input position.
+		v[v.size() - 2] = prefix.substr(0, 15);
+		add_routine_input(inputs, "CE9 last interior key ends at byte 15", v, true);
+	}
+
 	// Every string is a prefix of the longer ones.
 	{
 		std::vector<std::string> v;
@@ -464,6 +518,75 @@ routine_inputs()
 		}
 		add_routine_input(inputs, "equal pair, prefix of third run n=33", v);
 	}
+
+	// More than 32,768 strings, enough to burst in both the sampling and the
+	// main pass, share an 80-byte prefix so burst tries probe past the
+	// initial 64-byte window and create a compressed edge. Shorter and
+	// mismatching strings then split it around 8-byte key and 64-byte
+	// window boundaries.
+	{
+		const std::string prefix = random_string(text, 80, 80);
+		std::vector<std::string> v;
+		v.reserve(33800);
+		for (size_t i = 0; i < 33500; ++i)
+			v.push_back(prefix + random_string("ab", 0, 4));
+		for (size_t cut : {0, 1, 2, 6, 7, 8, 9, 10, 14, 15, 16, 17,
+		                   63, 64, 65, 79, 80}) {
+			const std::string head = prefix.substr(0, cut);
+			for (const char *suf : {"", "a", "b", "a"}) {
+				v.push_back(head);
+				v.push_back(head + '\x01' + suf);
+				v.push_back(head + '\xff' + suf);
+			}
+		}
+		add_routine_input(inputs,
+		                  "burst compressed prefix split around 8-byte boundaries",
+		                  v, true);
+	}
+
+	// More than 32,768 strings, enough to burst in both the sampling and the
+	// main pass, share a 400-byte prefix so burstsort3 creates a multi-window
+	// compressed edge. Descending cuts then exercise skip_equal_windows()
+	// across the 256- and 96-byte thresholds, with both early NUL and non-NUL
+	// mismatches.
+	{
+		const std::string prefix = random_string(text, 400, 400);
+		std::vector<std::string> v;
+		v.reserve(34000);
+		for (size_t i = 0; i < 33500; ++i)
+			v.push_back(prefix + random_string("ab", 0, 4));
+		for (size_t cut : {400, 399, 360, 257, 256, 255, 97, 96, 95,
+		                   65, 64, 63, 17, 16, 15, 14, 10, 9, 8, 7, 6,
+		                   2, 1, 0}) {
+			const std::string head = prefix.substr(0, cut);
+			for (const char *suf : {"", "a", "b", "a"}) {
+				if (cut & 1) {
+					v.push_back(head);
+					v.push_back(head + '\x01' + suf);
+				} else {
+					v.push_back(head + '\x01' + suf);
+					v.push_back(head);
+				}
+				v.push_back(head + '\xff' + suf);
+			}
+		}
+		add_routine_input(inputs, "400-byte compressed prefix split at window boundaries",
+		                  v, true);
+	}
+
+#ifdef __SSE2__
+	// Runs of one byte, 256 KiB long, that differ only in their last 31
+	// bytes. Each pass puts every string in the equal bucket, so a sort that
+	// recurses on that bucket once per character would need far more than
+	// the usual 8 MiB stack. Only routines that loop on it sort this input.
+	{
+		std::vector<std::string> v;
+		for (size_t i = 0; i < 32; ++i)
+			v.push_back(std::string((1 << 18) - i, 'a'));
+		add_routine_input(inputs, "32 runs of 256 KiB", v);
+		inputs.back().routines = {"multikey_simd_b_", "multikey_simd_parallel"};
+	}
+#endif
 	return inputs;
 }
 
@@ -493,6 +616,8 @@ test_routines(const std::vector<std::string_view> &only = {})
 	auto [routines, routines_cnt] = routine_get_all();
 	std::vector<std::string> failures;
 
+	std::vector<unsigned> sorted_by(inputs.size());
+
 	for (std::string_view name : only)
 		assert(std::any_of(routines, routines + routines_cnt,
 		                   [&](auto *r) { return name == r->name; }));
@@ -506,6 +631,11 @@ test_routines(const std::vector<std::string_view> &only = {})
 			<< " [" << name << "] " << std::flush;
 		const auto start = std::chrono::steady_clock::now();
 		for (const auto &in : inputs) {
+			if (!in.routines.empty() &&
+			    std::none_of(in.routines.begin(), in.routines.end(),
+			                 [&](std::string_view p) { return name.rfind(p, 0) == 0; }))
+				continue;
+			++sorted_by[&in - inputs.data()];
 			auto actual = in.strings;
 			r->f(actual.data(), actual.size());
 			const std::string problem = check_routine_output(in, actual, r->stable);
@@ -520,39 +650,54 @@ test_routines(const std::vector<std::string_view> &only = {})
 	for (const auto &failure : failures)
 		std::cerr << "FAIL: " << failure << std::endl;
 	assert(failures.empty());
+	if (only.empty())
+		assert(std::count(sorted_by.begin(), sorted_by.end(), 0u) == 0);
 }
 
 static void
-test_wide_simd_routines()
+test_simd_routines()
 {
-	// A group large enough to enter the multipivot classifier, including
-	// unequal prefixes, terminators, and keys on either side of the sign bit.
-	std::vector<std::array<unsigned char, 12>> data(16387);
+	constexpr size_t large = (1u << 20) + 1;
+	// Equal keys at distinct addresses span parallel scatter chunks. Short
+	// strings break the shared prefix, including at SIMD lane boundaries.
+	std::vector<std::array<unsigned char, 23>> data(large);
 	for (size_t i = 0; i < data.size(); ++i) {
 		constexpr unsigned char prefix[] = {0xff, 0x80, 0x7f, 0x01};
-		const bool shared_prefix = i < 16000;
-		const size_t length = shared_prefix ? 4 + i % 7 : i % 11;
+		// The small SIMD-width cases below sample the mixed-length tail.
+		const bool shared_prefix = i < large - 387 && i % 101 != 0;
+		const size_t length = shared_prefix ? 16 + i % 7 : i % 16;
 		for (size_t j = 0; j < length; ++j)
-			data[i][j] = shared_prefix && j < sizeof(prefix)
-			             ? prefix[j] : 1 + (i * 83 + i / 7 + j * 127) % 255;
+			data[i][j] = shared_prefix && j < 16 ? prefix[j % sizeof(prefix)]
+			             : 1 + (i * 83 + i / 7 + j * 127) % 255;
 	}
 
 	const auto [routines, count] = routine_get_all();
-	for (size_t n : {size_t{31}, size_t{32}, size_t{33}, size_t{63}, size_t{64}, size_t{65}, data.size()}) {
+	constexpr size_t sizes[] = {31, 32, 33, 63, 64, 65, 16387, large};
+	for (size_t n : sizes) {
 		std::vector<unsigned char *> input;
-		for (size_t i = data.size() - n; i < data.size(); ++i)
+		input.reserve(n);
+		for (size_t i = data.size(); i-- > data.size() - n;)
 			input.push_back(data[i].data());
 		auto expected = input;
-		std::sort(expected.begin(), expected.end(), [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
+		std::stable_sort(expected.begin(), expected.end(),
+		                 [](auto *a, auto *b) { return strcmp_u(a, b) < 0; });
 
 		for (unsigned i = 0; i < count; ++i) {
-			const std::string_view name = routines[i]->name;
-			if (name.find("_avx2_") == name.npos && name.find("_avx512_") == name.npos)
+			const auto *r = routines[i];
+			const std::string_view name = r->name;
+			if (n == large) {
+				if (name.rfind("multikey_simd_parallel", 0) != 0) continue;
+				assert(r->stable);
+			} else if (name.find("_avx2_") == name.npos && name.find("_avx512_") == name.npos) {
 				continue;
+			}
 			auto actual = input;
-			routines[i]->f(actual.data(), n);
-			assert(std::equal(actual.begin(), actual.end(), expected.begin(),
-			                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
+			r->f(actual.data(), n);
+			if (r->stable)
+				assert(actual == expected);
+			else
+				assert(std::equal(actual.begin(), actual.end(), expected.begin(),
+				                  [](auto *a, auto *b) { return strcmp_u(a, b) == 0; }));
 		}
 	}
 }
@@ -625,6 +770,6 @@ int main(int argc, char **argv)
 	test_result_checker();
 
 	test_routines();
-	test_wide_simd_routines();
+	test_simd_routines();
 	test_msd_ce_large_inputs();
 }

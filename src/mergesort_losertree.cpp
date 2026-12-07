@@ -124,7 +124,7 @@ mergesort_losertree_parallel(unsigned char** strings, size_t n, unsigned char** 
 	ranges[K-1] = std::make_pair(strings+(K-1)*split, n-(K-1)*split);
 #pragma omp parallel for
 	for (unsigned i=0; i < K; ++i) {
-		mergesort_losertree_parallel<K>(ranges[i].first, ranges[i].second,
+		mergesort_losertree<K>(ranges[i].first, ranges[i].second,
 				tmp+(ranges[i].first-strings));
 	}
 	unsigned char** result = tmp;

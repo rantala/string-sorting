@@ -29,9 +29,11 @@
 #ifndef VECTOR_BRODNIK
 #define VECTOR_BRODNIK
 
-#include <cstdlib>
+#include <algorithm>
 #include <cassert>
-#include <inttypes.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 template <typename T>
@@ -47,6 +49,18 @@ struct vector_brodnik
 	};
 	typedef T value_type;
 	typedef std::vector<T*> index_block_type;
+	static unsigned msb_index(size_t x)
+	{
+		assert(x != 0);
+		if constexpr (sizeof(size_t) == sizeof(unsigned int))
+			return sizeof(unsigned int) * 8 - 1 - __builtin_clz(x);
+		else if constexpr (sizeof(size_t) == sizeof(unsigned long))
+			return sizeof(unsigned long) * 8 - 1 - __builtin_clzl(x);
+		else {
+			static_assert(sizeof(size_t) == sizeof(unsigned long long));
+			return sizeof(unsigned long long) * 8 - 1 - __builtin_clzll(x);
+		}
+	}
 	void push_back(const T& t)
 	{
 		if (is_full()) { grow(); }
@@ -57,9 +71,9 @@ struct vector_brodnik
 	size_t size() const
 	{
 		// The sum of elements in superblocks 0,...,k-1 is 2^k-1.
-		return ((1 << (_superblock+1))-1)
+		return ((size_t(1) << (_superblock + 1)) - 1)
 			- _left_in_block
-			- (_block_size*_left_in_superblock)
+			- (_block_size * _left_in_superblock)
 			- SkippedElements;
 	}
 	void grow()
@@ -81,12 +95,15 @@ struct vector_brodnik
 	{
 		// See the paper for details.
 		assert(index < size());
-		const size_t r = index+1+SkippedElements;
-		const unsigned k = 31 - __builtin_clz(r);
-		const unsigned msbit = 1 << (31 - __builtin_clz(r));
-		const size_t b = (r & ~msbit) >> (k-k/2);
-		const size_t e = ~((~size_t(0) >> (k-k/2)) << (k-k/2)) & r;
-		const size_t p = k&1 ? (3*(1<<(k>>1))-2) : ((1<<((k>>1)+1))-2);
+		const size_t r = index + 1 + SkippedElements;
+		const unsigned k = msb_index(r);
+		const size_t msbit = size_t(1) << k;
+		const unsigned shift = k - k / 2;
+		const size_t b = (r & ~msbit) >> shift;
+		const size_t e = r & ((size_t(1) << shift) - 1);
+		const size_t p = (k & 1)
+			? (3 * (size_t(1) << (k >> 1)) - 2)
+			: ((size_t(1) << ((k >> 1) + 1)) - 2);
 		/*
 		std::cerr<<__func__<<"\n"
 			<<"\tindex="<<index<<"\n"
@@ -102,7 +119,7 @@ struct vector_brodnik
 	}
 	void clear()
 	{
-		for (unsigned i=0; i < _index_block.size(); ++i) {
+		for (size_t i=0; i < _index_block.size(); ++i) {
 			free(_index_block[i]);
 		}
 		_index_block.clear();
@@ -115,17 +132,21 @@ struct vector_brodnik
 	}
 	~vector_brodnik()
 	{
-		for (unsigned i=0; i < _index_block.size(); ++i) {
+		for (size_t i=0; i < _index_block.size(); ++i) {
 			free(_index_block[i]);
 		}
 	}
 	vector_brodnik() { clear(); }
+	vector_brodnik(const vector_brodnik&) = delete;
+	vector_brodnik& operator=(const vector_brodnik&) = delete;
+	vector_brodnik(vector_brodnik&&) = delete;
+	vector_brodnik& operator=(vector_brodnik&&) = delete;
 	index_block_type _index_block;
 	T* _insertpos;
 	size_t _left_in_block;
 	size_t _block_size;
-	uint16_t _left_in_superblock;
-	uint16_t _superblock_size;
+	uint32_t _left_in_superblock;
+	uint32_t _superblock_size;
 	uint8_t _superblock;
 };
 

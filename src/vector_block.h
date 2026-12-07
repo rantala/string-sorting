@@ -17,6 +17,12 @@
 #ifndef VECTOR_BLOCK
 #define VECTOR_BLOCK
 
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <cstdlib>
+#include <vector>
+
 template <typename T, unsigned B=1024>
 struct vector_block
 {
@@ -59,6 +65,10 @@ struct vector_block
 		}
 	}
 	vector_block() : _index_block(), _insertpos(0), _left_in_block(0) {}
+	vector_block(const vector_block&) = delete;
+	vector_block& operator=(const vector_block&) = delete;
+	vector_block(vector_block&&) = delete;
+	vector_block& operator=(vector_block&&) = delete;
 	index_block_type _index_block;
 	T* _insertpos;
 	unsigned _left_in_block;

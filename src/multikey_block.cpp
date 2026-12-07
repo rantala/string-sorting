@@ -11,10 +11,12 @@
 #include "util/get_char.h"
 #include "util/median.h"
 #include <inttypes.h>
-#include <cassert>
+#include <algorithm>
 #include <array>
-#include <list>
+#include <cassert>
 #include <cstring>
+#include <functional>
+#include <list>
 #include <vector>
 
 template <typename CharT>
@@ -32,6 +34,13 @@ typedef std::list<Block> FreeBlocks;
 typedef std::list<Block> Bucket;
 typedef std::array<Bucket, 3> Buckets;
 typedef std::vector<Block*> BackLinks;
+
+static inline bool
+in_range(Block ptr, Block begin, Block end)
+{
+	const std::less<> less{};
+	return !less(ptr, begin) && less(ptr, end);
+}
 
 static inline Block
 take_free_block(FreeBlocks& fb)
@@ -83,7 +92,7 @@ multikey_block(unsigned char** strings, size_t n, size_t depth)
 				buckets[b].push_back(block);
 				// Backlinks must be set for those blocks, that
 				// use the original string array space.
-				if (block >= strings && block < strings+n) {
+				if (in_range(block, strings, strings+n)) {
 					backlinks[(block-strings)/B] =
 						&(buckets[b].back());
 				}
@@ -101,7 +110,7 @@ multikey_block(unsigned char** strings, size_t n, size_t depth)
 			buckets[b].push_back(block);
 			// Backlinks must be set for those blocks, that
 			// use the original string array space.
-			if (block >= strings && block < strings+n) {
+			if (in_range(block, strings, strings+n)) {
 				backlinks[(block-strings)/B] =
 					&(buckets[b].back());
 			}
@@ -137,9 +146,9 @@ multikey_block(unsigned char** strings, size_t n, size_t depth)
 				// already copied new strings into. Take free
 				// blocks until we have non-stale block.
 				Block tmp = take_free_block(freeblocks);
-				while (tmp >= strings && tmp < strings+pos)
+				while (in_range(tmp, strings, strings+pos))
 					tmp = take_free_block(freeblocks);
-				if (tmp >= strings && tmp < strings+n) {
+				if (in_range(tmp, strings, strings+n)) {
 					assert(backlinks[(tmp-strings)/B]==0);
 					backlinks[(tmp-strings)/B] = backlinks[block_overlap];
 				}
@@ -147,7 +156,8 @@ multikey_block(unsigned char** strings, size_t n, size_t depth)
 				*(backlinks[block_overlap]) = tmp;
 				backlinks[block_overlap] = 0;
 			}
-			if (*it >= strings && *it < strings+n) {
+			const bool in_strings = in_range(*it, strings, strings+n);
+			if (in_strings) {
 				assert(*it > strings+pos);
 				backlinks[(*it-strings)/B] = 0;
 			}
@@ -155,7 +165,7 @@ multikey_block(unsigned char** strings, size_t n, size_t depth)
 			memcpy(strings+pos, *it, block_items*sizeof(unsigned char*));
 			// Return block for later use. Favor those in the
 			// temporary space.
-			if (*it >= strings && *it < strings+n) {
+			if (in_strings) {
 				freeblocks.push_back(*it);
 			} else {
 				freeblocks.push_front(*it);

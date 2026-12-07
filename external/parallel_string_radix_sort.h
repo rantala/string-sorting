@@ -331,7 +331,7 @@ void ParallelStringRadixSort<StringType>
 template<typename StringType>
 void ParallelStringRadixSort<StringType>
 ::Sort16Parallel(size_t bgn, size_t end, size_t depth, bool flip) {
-  size_t cnt[1 << 16] = {};
+  size_t *cnt = new size_t[1 << 16]();
 
   StringType *src = (flip ? temp_ : data_) + bgn;
   StringType *dst = (flip ? data_ : temp_) + bgn;
@@ -359,7 +359,7 @@ void ParallelStringRadixSort<StringType>
   }
 
   for (size_t i = 0; i < n; ++i) {
-    std::swap(dst[cnt[let[i]]++], src[i]);
+    dst[cnt[let[i]]++] = std::move(src[i]);
   }
 
   if (flip == false) {
@@ -383,6 +383,8 @@ void ParallelStringRadixSort<StringType>
       Recurse(bgn + cnt[i - 1], bgn + cnt[i], depth + 2, !flip);
     }
   }
+
+  delete [] cnt;
 }
 
 /**
